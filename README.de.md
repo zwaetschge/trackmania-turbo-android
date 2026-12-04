@@ -1,16 +1,11 @@
-# Trackmania Turbo – Android-Port (zum Selberbauen)
+# Trackmania Turbo – Android-Port (Clean-Room Lazy JIT & statische Rekompilierung)
 
-Die PC-Version von **Trackmania Turbo** als native Android-App (arm64), offline spielbar.
-Der Port ist eine **statische Rekompilierung**: der x86-Code der `TrackmaniaTurbo.exe` wird in
-C übersetzt und für ARM64 kompiliert; eine eigene Windows-Laufzeit ersetzt
-kernel32/user32/Winsock/XInput, Direct3D 11 läuft über DXVK auf Vulkan, der Ton über OpenAL Soft.
+Die PC-Version von **Trackmania Turbo** als native Android-App (`arm64-v8a`), offline spielbar – verfügbar in **zwei Modi** auf derselben nativen Android-Laufzeit (eigene Win32-Laufzeit für kernel32/user32/Winsock/XInput, Direct3D 11 → Vulkan über **DXVK Native**, **OpenAL Soft** für Audio, natives **libvpx** für VP8-Videos):
 
-**Hier gibt es keine fertige APK und nichts vom Spiel.** Du baust die APK selbst aus **deiner
-eigenen** PC-Installation: Der Build übersetzt deine EXE auf deinem Rechner; das Repository
-enthält nur Werkzeuge, Laufzeit und eine Adressliste der Funktionen (keinen Code des Spiels).
-Die Spieldaten (Strecken, Grafik, Ton …) importiert die App später auf dem Gerät ebenfalls aus
-deiner Installation. Die gebaute APK enthält rekompilierten Code deiner EXE – sie ist für dich,
-nicht zum Weitergeben.
+1. **Clean-Room On-Device Lazy JIT (`v0.15.0`, fertige APK verfügbar – eigene PC-Spieldateien erforderlich):** Integriert einen Clean-Room-Rust/Cranelift-JIT-Compiler (`jit/` → `libtmjit.a`), der `TrackmaniaTurbo.exe`, `audiomotors_shared_mt.dll` und `libwebp.dll` direkt auf dem Android-Gerät bei Bedarf von x86-32 nach ARM64 übersetzt und dauerhaft auf dem Gerät cacht (`user/jit-cache/`). Die **4,6 MB** große Lazy-JIT-APK enthält **keinerlei Spielcode, keine gelifteten Funktionen und keine Spiel-Assets** – einfach aus den [GitHub Releases](https://github.com/zwaetschge/trackmania-turbo-android/releases) installieren und die eigenen PC-Spieldaten importieren.
+2. **Statische AOT-Rekompilierung (zum Selberbauen):** Übersetzt den x86-Code der `TrackmaniaTurbo.exe` vorab nach C und kompiliert ihn nativ für ARM64 für maximale Bildrate (stabile 60 fps). Da eine statisch rekompilierte APK aus deiner lokalen EXE übersetzten Code enthält, wird keine AOT-APK verteilt – baue sie lokal nur für den Eigengebrauch via `./build.sh "/pfad/zu/Trackmania Turbo"`.
+
+**Es werden keinerlei Spieldateien verteilt.** Du benötigst deine eigene, legal erworbene PC-Version von Trackmania Turbo (`TrackmaniaTurbo.exe`, `GameData/`, `Packs/`, DLLs).
 
 *English version: [README.md](README.md)*
 
@@ -48,6 +43,20 @@ nicht zum Weitergeben.
 
 ## Bauen
 
+### Option A: Clean-Room Lazy-JIT-APK (ohne Spieldateien baubar)
+
+Lade `TrackmaniaTurbo-Android-Lazy-0.15.0.apk` (ca. 4,6 MB) direkt aus den [GitHub Releases](https://github.com/zwaetschge/trackmania-turbo-android/releases) oder baue sie selbst ganz ohne Spieldateien:
+
+```sh
+git clone https://github.com/zwaetschge/trackmania-turbo-android.git
+cd trackmania-turbo-android
+./build.sh --lazy
+```
+
+Ergebnis: `out/TrackmaniaTurbo-Android-Lazy-0.15.0.apk` (ca. 4,6 MB, 100 % Clean-Room; Build in ~1–2 Min.).
+
+### Option B: Statische AOT-Rekompilierung (aus deiner eigenen PC-Version)
+
 ```sh
 git clone https://github.com/zwaetschge/trackmania-turbo-android.git
 cd trackmania-turbo-android
@@ -55,7 +64,7 @@ cd trackmania-turbo-android
 #  oder: ./build.sh "/pfad/zu/TrackmaniaTurbo.zip"
 ```
 
-Ergebnis: `out/TrackmaniaTurbo-Android-<version>.apk`.
+Ergebnis: `out/TrackmaniaTurbo-Android-<version>.apk` (ca. 130 MB, nur für den Eigengebrauch).
 
 Was `build.sh` macht (in Docker, Details in `tools/build_all.sh`):
 

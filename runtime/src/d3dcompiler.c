@@ -216,7 +216,9 @@ static void write_sig(uint32_t sig_body, uint32_t idx, uint32_t out) {
 static void refl_GetDesc(void) {
     Refl *r = tm_com_host(ARG(0)); uint32_t p = ARG(1);
     if (!r || !p) RET(E_FAIL, 2);
-    memset(G2H(p), 0, 168);
+    /* D3D11_SHADER_DESC on Win32 (x86): 38 x 4 = 152 bytes (0x98).
+     * Never write 168 bytes: that overflows past the local struct onto SEH + return address! */
+    memset(G2H(p), 0, 152);
     wr32(p + 0, r->version);          /* Version */
     wr32(p + 4, r->creator);          /* Creator */
     wr32(p + 12, r->cbuf_count);      /* ConstantBuffers */

@@ -3,6 +3,7 @@
      "|"-separated strings are the choices of one setting, in the order the code expects. -->
 <resources>
     <string name="app_subtitle">"Android · static recompilation"</string>
+    <string name="app_subtitle_lazy">"Android · Clean-Room Lazy JIT"</string>
     <string name="version">"Version %1$s"</string>
     <string name="status_ready">"Game data ready"</string>
     <string name="status_none">"No game data"</string>
@@ -78,4 +79,7 @@
     <string name="imp_done">"Game data imported: %1$d files, %2$.1f GB."</string>
     <string name="touch_gas">"GAS"</string>
     <string name="touch_brake">"BRAKE"</string>
+    <string name="btn_clear_jit">"CLEAR JIT CACHE"</string>
+    <string name="btn_clear_jit_size">"CLEAR JIT CACHE (%1$.1f MB)"</string>
+    <string name="jit_cleared">"JIT cache cleared."</string>
 </resources>

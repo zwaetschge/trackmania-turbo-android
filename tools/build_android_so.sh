@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build libtmturbo.so for arm64-v8a with the local NDK and drop it into jniLibs.
-#   tools/build_android_so.sh [GEN_DIR|stub] [ninja-target...]
+#   tools/build_android_so.sh [GEN_DIR|stub|lazy] [ninja-target...]
 # env: GUEST_OPT (default -O1), JOBS (default 5: -O1 on the big lifted files
 # needs several GB per compiler process).
 set -e
@@ -9,7 +9,23 @@ SDK=${ANDROID_SDK:-/sdk}
 NDK=$SDK/ndk/27.3.13750724
 CMAKE=$SDK/cmake/3.31.6/bin/cmake
 GEN=${1:-$ROOT/gen}; [ $# -gt 0 ] && shift
-if [ "$GEN" = stub ]; then OPTS="-DSTUB=ON"; BD=$ROOT/work/build-android-stub; else OPTS="-DGEN_DIR=$GEN"; BD=$ROOT/work/build-android; fi
+if [ "$GEN" = lazy ]; then
+  if [ ! -f "$ROOT/jit/target/aarch64-linux-android/release/libtmjit.a" ] || [ -n "$FORCE_JIT" ]; then
+    echo "=== building Rust Cranelift Lazy JIT (aarch64-linux-android) ==="
+    CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
+    AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" \
+    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
+      cargo build --manifest-path "$ROOT/jit/Cargo.toml" --release --target aarch64-linux-android
+  fi
+  OPTS="-DTM_LAZY_JIT=ON -DTM_JIT_LIB=$ROOT/jit/target/aarch64-linux-android/release/libtmjit.a"
+  BD=$ROOT/work/build-android-lazy
+elif [ "$GEN" = stub ]; then
+  OPTS="-DSTUB=ON"
+  BD=$ROOT/work/build-android-stub
+else
+  OPTS="-DGEN_DIR=$GEN"
+  BD=$ROOT/work/build-android
+fi
 # The native VP8 decoder (runtime/src/video.c) is linked when its library is there; build it
 # once if the source is (git clone --depth 1 -b v1.14.1 https://github.com/webmproject/libvpx.git third_party/libvpx).
 if [ ! -f $ROOT/work/libvpx-android/libvpx.a ] && [ -f $ROOT/third_party/libvpx/configure ]; then

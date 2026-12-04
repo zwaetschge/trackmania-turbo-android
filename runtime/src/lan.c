@@ -47,6 +47,17 @@
  * maps as <map><file>Campaigns\01_White\01_Canyon\001.Map.Gbx</file></map>).
  */
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+static void orig_check_jit(void)           { tm_jit_call_original(0x00E61090u); }
+static void orig_before_activate_jit(void) { tm_jit_call_original(0x00E62570u); }
+static void orig_heavy_jit(void)           { tm_jit_call_original(0x008A4440u); }
+static void orig_user_sync_jit(void)       { tm_jit_call_original(0x008B7DA0u); }
+static void orig_server_msg_jit(void)      { tm_jit_call_original(0x00C54440u); }
+#define LAN_LOOKUP(va, jitfn) (jitfn)
+#else
+#define LAN_LOOKUP(va, jitfn) recomp_lookup(va)
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -484,7 +495,7 @@ void tm_lan_register(void) {
     if (!strcmp(mode, "host")) tm_hook_register(0x009CBD45u, hook_login_check);
     { const char *sa = getenv("TM_LAN_SYNC_ALWAYS");
       g_sync_always = sa && *sa == '1';
-      if ((g_sync_always || getenv("TM_LAN_CLOCKLOG")) && !strcmp(mode, "host") && (g_orig_server_msg = recomp_lookup(VA_NET_SERVER_ON_MESSAGE)))
+      if ((g_sync_always || getenv("TM_LAN_CLOCKLOG")) && !strcmp(mode, "host") && (g_orig_server_msg = LAN_LOOKUP(VA_NET_SERVER_ON_MESSAGE, orig_server_msg_jit)))
           tm_add_override(VA_NET_SERVER_ON_MESSAGE, hook_server_msg); }
     if (getenv("TM_LAN_DEBUG")) {
         static const uint32_t sites[] = { 0x00A15A85, 0x00A15B11, 0x00A15B43, 0x00A16700, 0x009C196D, 0x009C18F8,
@@ -497,23 +508,23 @@ void tm_lan_register(void) {
     TM_INFO("lan: %s game, command line \"%s\"", mode, cl ? cl : "");
     const char *ports = getenv("TM_LAN_PORTS");                 /* development: server ports on a client too */
     if (!strcmp(mode, "host") || (ports && *ports == '1')) {
-        g_orig_before_activate = recomp_lookup(VA_NET_BEFORE_ACTIVATE);
+        g_orig_before_activate = LAN_LOOKUP(VA_NET_BEFORE_ACTIVATE, orig_before_activate_jit);
         if (g_orig_before_activate) tm_add_override(VA_NET_BEFORE_ACTIVATE, hook_before_activate);
         else TM_WARN("lan: network start not found, no server ports");
     }
     g_join = getenv("TM_LAN_JOIN");
     if (g_join && !*g_join) g_join = NULL;
     if (g_join) {
-        g_orig_user_sync = recomp_lookup(VA_APP_USER_SYNC);
+        g_orig_user_sync = LAN_LOOKUP(VA_APP_USER_SYNC, orig_user_sync_jit);
         if (g_orig_user_sync) tm_add_override(VA_APP_USER_SYNC, hook_user_sync);
     }
-    g_orig_heavy = recomp_lookup(VA_APP_HEAVY_UPDATE);
+    g_orig_heavy = LAN_LOOKUP(VA_APP_HEAVY_UPDATE, orig_heavy_jit);
     if (g_orig_heavy) tm_add_override(VA_APP_HEAVY_UPDATE, hook_heavy_update);
     else TM_WARN("lan: app update not found");
     if (strcmp(mode, "host")) return;
     g_match = getenv("TM_LAN_MATCH");
     if (!g_match || !*g_match) g_match = "MatchSettings\\LanHost.txt";
-    g_orig_check = recomp_lookup(VA_PLAYLIST_CHECK);
+    g_orig_check = LAN_LOOKUP(VA_PLAYLIST_CHECK, orig_check_jit);
     if (!g_orig_check) { TM_WARN("lan: playlist check not found, the server will have no maps"); return; }
     tm_add_override(VA_PLAYLIST_CHECK, hook_playlist_check);
 }

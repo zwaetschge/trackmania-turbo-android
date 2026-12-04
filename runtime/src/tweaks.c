@@ -20,6 +20,9 @@
  *   moves that fast (the others use Now * 0.06 and slower).
  */
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,7 +39,11 @@ static void hook_ml_sin(void) {
     float x = 0; int calm = 0;
     uint32_t a0 = args ? rd32(args) : 0, v = a0 ? rd32(a0) : 0;
     if (v) { memcpy(&x, G2H(v + 4), 4); calm = calm_detect(x, tm_now_ns()); }
+#ifdef TM_LAZY_JIT
+    tm_jit_call_original(VA_ML_SIN_EXECUTE);
+#else
     g_orig_sin();                                   /* computes sin(x), makes the result value, returns to the VM */
+#endif
     if (calm && result) {
         uint32_t obj = rd32(result);
         if (obj) {
@@ -51,7 +58,9 @@ static void hook_ml_sin(void) {
 void tm_tweaks_register(void) {
     const char *e = getenv("TM_HUD_CALM");
     if (e && *e == '0') { TM_INFO("tweak: HUD flashes as in the original (TM_HUD_CALM=0)"); return; }
+#ifndef TM_LAZY_JIT
     g_orig_sin = recomp_lookup(VA_ML_SIN_EXECUTE);
     if (!g_orig_sin) { TM_WARN("tweak: script Sin not found, HUD flashes stay as they are"); return; }
+#endif
     tm_add_override(VA_ML_SIN_EXECUTE, hook_ml_sin);
 }

@@ -4,6 +4,9 @@
  */
 #define _GNU_SOURCE
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,9 +183,21 @@ void tm_hook_register(uint32_t va, void (*fn)(uint32_t)) {
 void recomp_hook(uint32_t va) {
     for (int i = 0; i < g_nhooks; i++) if (g_hooks[i].va == va) g_hooks[i].fn(va);
 }
+#ifdef TM_LAZY_JIT
+uint32_t tm_hook_fill_vas(uint32_t *out, uint32_t cap) {
+    uint32_t n = (uint32_t)g_nhooks < cap ? (uint32_t)g_nhooks : cap;
+    for (uint32_t i = 0; i < n; i++) out[i] = g_hooks[i].va;
+    return n;
+}
+#endif
 void recomp_dump_trace(const char *why) { tm_dump_state(why); }
 
 /* ------------------------------------------------ dispatch */
+#ifdef TM_LAZY_JIT
+/* Lazy JIT mode: no AOT generated C tables are linked. */
+const recomp_dispatch_entry_t recomp_dispatch_table[] = { { 0, NULL } };
+const uint32_t recomp_dispatch_count = 0;
+#endif
 /* Extra dispatch table for functions added after the main catalog (indirect-only
  * targets the disassembler missed). Weak so a build without extras links. */
 __attribute__((weak)) extern const recomp_dispatch_entry_t extra_recomp_dispatch_table[];
@@ -446,16 +461,86 @@ void tm_machine_unlock(void) {
     pthread_mutex_unlock(&g_mach_mu);
 }
 
-static void tm_yield_hook(void) {
+int tm_machine_yield(void) {
     /* Only hand over when another thread is actually waiting. */
-    if (!t_holds) return;                         /* inside a free region: nothing to hand over */
-    if (!g_mach_head) return;                     /* racy read is fine: checked again next time */
-    tm_machine_unlock(); sched_yield(); tm_machine_lock();
+    if (!t_holds || !g_mach_head) return 0;
+    tm_machine_unlock();
+    tm_machine_lock();
+    return 1;
+}
+
+static void tm_yield_hook(void) {
+    tm_machine_yield();
 }
 
 __attribute__((constructor)) static void tm_core_ctor(void) { recomp_yield_hook = tm_yield_hook; }
 
 /* ------------------------------------------------ host -> guest calls */
+#ifdef TM_LAZY_JIT
+void tm_jit_call_original(uint32_t va) {
+    uint32_t expected_ret = rd32(g_esp);
+    tm_jit_run_unwrapped(RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base, va, expected_ret);
+}
+
+int tm_jit_try_host(uint32_t va, uint32_t expected_ret, uint32_t *next_va) {
+    /* 1. Manual host overrides */
+    if (__builtin_expect(g_override_count != 0, 0) &&
+        (g_override_bloom[OVR_BIT(va) >> 6] >> (OVR_BIT(va) & 63) & 1)) {
+        tm_shim_fn m = recomp_lookup_manual(va);
+        if (m) {
+            uint32_t ret_va = rd32(g_esp);
+            if (__builtin_expect(!t_holds, 0)) { tm_machine_lock(); m(); tm_machine_unlock(); }
+            else m();
+            *next_va = ret_va;
+            return 1;
+        }
+    }
+    /* 2. Synthetic imports (TM_SHIM_BASE) or IAT slots */
+    if (va >= TM_SHIM_BASE || (va >= g_image.iat_lo && va < g_image.iat_hi)) {
+        extern int tm_lookup_import_jit(uint32_t va, tm_shim_fn *out_shim, uint32_t *out_export_va);
+        tm_shim_fn fn = NULL;
+        uint32_t exp_va = 0;
+        int kind = tm_lookup_import_jit(va, &fn, &exp_va);
+        if (kind == 1 && fn) {
+            uint32_t ret_va = rd32(g_esp);
+            if (__builtin_expect(!t_holds, 0)) { tm_machine_lock(); fn(); tm_machine_unlock(); }
+            else fn();
+            *next_va = ret_va;
+            return 1;
+        } else if (kind == 2 && exp_va) {
+            *next_va = exp_va;
+            return 1;
+        }
+    }
+    /* 3. C++ EH-wrapped functions (eh_table.inc) */
+    if (tm_jit_is_eh_va(va)) {
+        tm_eh_wrap_jit(va, expected_ret);
+        *next_va = expected_ret;
+        return 1;
+    }
+    return 0;
+}
+
+void tm_jit_fatal_unresolved(uint32_t va, uint32_t from) {
+    tm_fatal("JIT: unresolved guest VA %08X from function %08X", va, from);
+}
+
+void tm_jit_fatal_unimpl(uint32_t va, const char *desc) {
+    tm_fatal("JIT at %08X: %s", va, desc ? desc : "unimplemented instruction");
+}
+
+uint32_t tm_call_guest_v(uint32_t va, int nargs, const uint32_t *args) {
+    uint32_t saved_esp = g_esp, saved_ebp = g_ebp, saved_ebx = g_ebx, saved_esi = g_esi, saved_edi = g_edi;
+    uint32_t saved_func = g_cur_func;
+    for (int i = nargs - 1; i >= 0; i--) { g_esp -= 4; wr32(g_esp, args[i]); }
+    g_esp -= 4; wr32(g_esp, RECOMP_RETADDR);
+    tm_jit_call(RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base, va, RECOMP_RETADDR);
+    uint32_t r = g_eax;
+    g_esp = saved_esp; g_ebp = saved_ebp; g_ebx = saved_ebx; g_esi = saved_esi; g_edi = saved_edi;
+    g_cur_func = saved_func;
+    return r;
+}
+#else
 uint32_t tm_call_guest_v(uint32_t va, int nargs, const uint32_t *args) {
     recomp_func_t fn = recomp_lookup_manual(va);
     if (!fn) fn = recomp_lookup(va);
@@ -471,6 +556,7 @@ uint32_t tm_call_guest_v(uint32_t va, int nargs, const uint32_t *args) {
     g_cur_func = saved_func;
     return r;
 }
+#endif
 
 uint32_t tm_call_guest(uint32_t va, int nargs, ...) {
     uint32_t a[16];

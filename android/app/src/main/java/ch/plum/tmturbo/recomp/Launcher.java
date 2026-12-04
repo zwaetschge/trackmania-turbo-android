@@ -41,6 +41,8 @@ final class Launcher {
         void lanEditName();                  // player name dialog
         String lanAddress();                 // this device's address on the Wi-Fi, or null
         void languageChanged();              // the "lang" setting changed (S already switched)
+        long jitCacheBytes();                // total bytes in user/jit-cache (Lazy JIT only)
+        void clearJitCache();                // delete persisted JIT code cache files
     }
 
     static final int ACCENT = Color.rgb(255, 196, 0), ACCENT2 = Color.rgb(0, 200, 255);
@@ -132,7 +134,7 @@ final class Launcher {
     }
 
     private void fixedTexts() {
-        subtitle.setText(S.t(R.string.app_subtitle));
+        subtitle.setText(S.t(BuildConfig.LAZY_JIT ? R.string.app_subtitle_lazy : R.string.app_subtitle));
         String ver = "";
         try { ver = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName; } catch (Exception ignored) { }
         version.setText(S.f(R.string.version, ver));
@@ -384,6 +386,20 @@ final class Launcher {
             });
             panel.addView(b);
             if (s.key.equals(focusKey)) first = b;
+        }
+        if (BuildConfig.LAZY_JIT) {
+            TextView jc = (TextView) button("", false, null);
+            Runnable refreshJc = () -> {
+                long sz = act.jitCacheBytes();
+                jc.setText(sz > 0 ? S.f(R.string.btn_clear_jit_size, sz / (1024.0 * 1024.0)) : S.t(R.string.btn_clear_jit));
+            };
+            refreshJc.run();
+            jc.setOnClickListener(x -> {
+                act.clearJitCache();
+                refreshJc.run();
+                statusText.setText(S.t(R.string.jit_cleared));
+            });
+            panel.addView(jc);
         }
         TextView note = text(S.t(R.string.settings_note), 12, DIM, false);
         note.setPadding(dp(4), dp(6), dp(4), dp(6));

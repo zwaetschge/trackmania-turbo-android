@@ -63,6 +63,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     static native void nativeSetMaxFps(int fps);
     static native void nativeSetEnv(String key, String value);
     static native void nativePause(boolean paused);
+    static native int nativeClearJitCache(String userDir);
 
     private TextView status, log;
     private SurfaceView gameView;
@@ -217,6 +218,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             @Override public void lanEditName() { editPlayerName(() -> { launcher.refreshPage(); refreshLauncher(); }); }
             @Override public String lanAddress() { return Lan.localIp(); }
             @Override public void languageChanged() { launcher.relabel(); refreshLauncher(); touchPad.relabel(); }
+            @Override public long jitCacheBytes() {
+                File d = new File(userDir(), "jit-cache");
+                return d.isDirectory() ? dirSize(d) : 0;
+            }
+            @Override public void clearJitCache() {
+                nativeClearJitCache(userDir().getAbsolutePath());
+                File d = new File(userDir(), "jit-cache");
+                File[] fs = d.listFiles();
+                if (fs != null) for (File f : fs) f.delete();
+            }
         });
         frame.addView(launcher.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         launcher.root.setVisibility(started ? View.GONE : View.VISIBLE);
@@ -390,7 +401,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             String d;
             try {
                 boolean marker = new File(g, GameImporter.MARKER).isFile();
-                boolean ok = marker || GameImporter.EXE_SHA256.equals(GameImporter.sha256(new File(g, "TrackmaniaTurbo.exe")));
+                boolean ok = BuildConfig.LAZY_JIT || marker || GameImporter.EXE_SHA256.equals(GameImporter.sha256(new File(g, "TrackmaniaTurbo.exe")));
                 d = ok ? S.f(R.string.ready_detail, dirSize(g) / 1e9, Launcher.playerName(prefs), communityTracks())
                        : S.t(R.string.exe_wrong);
                 final boolean fok = ok; final String fd = d;

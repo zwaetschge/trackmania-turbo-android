@@ -36,6 +36,9 @@
  * not take a C++ exception anyway. "throw;" inside a catch rethrows the current one.
  */
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +122,39 @@ void tm_eh_wrap(uint32_t va, void (*body)(void)) {
     }
     t_top = a.up;
 }
+
+#ifdef TM_LAZY_JIT
+int tm_jit_is_eh_va(uint32_t va) {
+    return funcinfo_of_fn(va) != 0;
+}
+
+uint32_t tm_eh_fill_vas(uint32_t *out, uint32_t cap) {
+    uint32_t n = (uint32_t)N_TABLE < cap ? (uint32_t)N_TABLE : cap;
+    for (uint32_t i = 0; i < n; i++) out[i] = g_table[i][0];
+    return n;
+}
+
+void tm_eh_wrap_jit(uint32_t va, uint32_t expected_ret) {
+    eh_anchor a;
+    a.va = va; a.esp = g_esp; a.up = t_top; a.funcinfo = 0; a.cont = 0; a.frame = 0;
+    t_top = &a;
+    if (setjmp(a.jb) == 0) {
+        tm_jit_run_unwrapped(RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base, va, expected_ret);
+        t_top = a.up;
+        return;
+    }
+    for (;;) {
+        g_ebp = a.frame;
+        g_esp = rd32(a.frame - 0x10);
+        t_top = &a;
+        if (setjmp(a.jb) == 0) {
+            tm_jit_run_unwrapped(RECOMP_CPU_GLOBAL, (uintptr_t)g_mem_base, a.cont, expected_ret);
+            break;
+        }
+    }
+    t_top = a.up;
+}
+#endif
 
 /* Called by RaiseException for a C++ exception. Returns only if no handler was found. */
 void tm_eh_raise(uint32_t obj, uint32_t ti, uint32_t from) {

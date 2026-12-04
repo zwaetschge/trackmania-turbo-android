@@ -4,6 +4,9 @@
  * the DXVK window-system glue and forwards gamepad/keyboard input. */
 #define _GNU_SOURCE
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 #include <jni.h>
 #include <android/log.h>
 #include <android/native_window.h>
@@ -216,4 +219,18 @@ JNIEXPORT void JNICALL Java_ch_plum_tmturbo_recomp_MainActivity_nativeSetEnv(JNI
     setenv(ks, vs, 1);
     __android_log_print(ANDROID_LOG_INFO, "TMRecomp", "env %s=%s", ks, vs);
     (*env)->ReleaseStringUTFChars(env, k, ks); (*env)->ReleaseStringUTFChars(env, v, vs);
+}
+
+JNIEXPORT jint JNICALL Java_ch_plum_tmturbo_recomp_MainActivity_nativeClearJitCache(JNIEnv *env, jclass c, jstring userDir) {
+    (void)c;
+#ifdef TM_LAZY_JIT
+    const char *u = (*env)->GetStringUTFChars(env, userDir, NULL);
+    char cdir[1100];
+    snprintf(cdir, sizeof cdir, "%s/jit-cache", u);
+    (*env)->ReleaseStringUTFChars(env, userDir, u);
+    return (jint)tm_jit_clear_cache(cdir);
+#else
+    (void)env; (void)userDir;
+    return 0;
+#endif
 }

@@ -21,6 +21,9 @@
  * stream (default 2); TM_VIDEO_LOG=1 logs frame counts and decode times.
  */
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
@@ -231,7 +234,11 @@ static void hook_vp8_destroy(void) {
         frame_free(d);
         free(d);
     }
+#ifdef TM_LAZY_JIT
+    tm_jit_call_original(VA_VP8_DESTROY);
+#else
     g_orig_destroy();                            /* the game's own: frees the guest object, returns to the caller */
+#endif
 }
 
 int tm_video_native(void) {
@@ -247,11 +254,13 @@ int tm_video_native(void) {
 /* Called once the image is mapped, before tm_parallel_register. */
 void tm_video_register(void) {
     if (!tm_video_native()) { TM_INFO("video: the game's own VP8 decoder (TM_VIDEO_NATIVE=0)"); return; }
+#ifndef TM_LAZY_JIT
     g_orig_destroy = recomp_lookup(VA_VP8_DESTROY);
     if (!g_orig_destroy || !recomp_lookup(VA_VP8_DECODE) || !recomp_lookup(VA_VP8_GET_FRAME)) {
         TM_WARN("video: VP8 interface functions not found, keeping the game's decoder");
         g_native = 0; return;
     }
+#endif
     tm_add_override(VA_VP8_DECODE, hook_vp8_decode);
     tm_add_override(VA_VP8_GET_FRAME, hook_vp8_get_frame);
     tm_add_override(VA_VP8_DESTROY, hook_vp8_destroy);

@@ -1,12 +1,15 @@
 #!/bin/sh
-# Build the Android APK from your own Trackmania Turbo (PC) installation.
+# Build the Android APK.
+#   tools/build_all.sh --lazy                   (clean-room Lazy JIT APK, zero game files needed)
 #   tools/build_all.sh <game folder | ZIP of it>
 # Normally run through ./build.sh (Docker image build/Dockerfile, repo mounted at /w).
 # Everything derived from the game -- ref/ (copies of the EXE and two DLLs), gen/ (the
 # recompiled C code), work/, the .so and the APK -- stays on this machine (.gitignore).
 set -e
 ROOT=$(cd "$(dirname "$0")/.." && pwd); cd "$ROOT"
-SRC=${1:?usage: tools/build_all.sh <game folder or ZIP>}
+SRC=${1:?usage: tools/build_all.sh [--lazy | <game folder or ZIP>]}
+LAZY=0
+[ "$SRC" = "--lazy" ] && LAZY=1
 PY=${PY:-python3}
 export PCRECOMP="$ROOT/third_party/pcrecomp"
 MEM_GB=$(awk '/MemAvailable/ {print int($2/1048576)}' /proc/meminfo)
@@ -15,6 +18,28 @@ pick() { n=$((MEM_GB / $1)); [ "$n" -lt 1 ] && n=1; [ "$n" -gt "$CPUS" ] && n=$C
 LIFT_JOBS=${LIFT_JOBS:-$(pick 4 8)}      # a lift shard holds the whole function map (~3 GB)
 export JOBS=${JOBS:-$(pick 4 64)}        # an -O1 compile of a big generated file needs up to ~3-4 GB
 step() { echo; echo "=== $(date +%H:%M:%S) $*"; }
+mkdir -p work out
+if [ "$LAZY" = 1 ]; then
+  step "1/4 third-party sources (clean-room Lazy JIT, zero game files)"
+  sh tools/fetch_deps.sh
+  step "2/4 DXVK (Direct3D 11 -> Vulkan) for Android"
+  $PY gfx/dxvk/prepare.py third_party/dxvk-native work/dxvk-source
+  $PY gfx/dxvk/shaders.py work/dxvk-source
+  step "3/4 compiling libtmturbo.so (arm64 Lazy JIT)"
+  sh tools/build_android_so.sh lazy > work/build-android-lazy.log 2>&1 || { tail -40 work/build-android-lazy.log; echo "native build failed: see work/build-android-lazy.log"; exit 1; }
+  tail -1 work/build-android-lazy.log
+  step "4/4 APK"
+  echo "sdk.dir=${ANDROID_SDK:-/sdk}" > android/local.properties
+  export GRADLE_USER_HOME="$ROOT/work/gradle" ANDROID_USER_HOME="$ROOT/work/android-user"
+  (cd android && sh ./gradlew --no-daemon -q -PlazyJit=true assembleDebug)
+  VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
+  APK="out/TrackmaniaTurbo-Android-Lazy-$VER.apk"
+  cp android/app/build/outputs/apk/debug/app-debug.apk "$APK"
+  (cd out && sha256sum "$(basename "$APK")" > SHA256SUMS.txt)
+  step "done: $APK"
+  ls -la "$APK" out/SHA256SUMS.txt
+  exit 0
+fi
 step "1/7 game files from $SRC ($CPUS CPUs, ${MEM_GB} GB free: $LIFT_JOBS lift / $JOBS compile jobs)"
 mkdir -p ref work out
 $PY - "$SRC" <<'PYEOF'

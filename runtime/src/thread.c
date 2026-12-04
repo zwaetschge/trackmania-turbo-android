@@ -236,6 +236,9 @@ int tm_tls_set(uint32_t i, uint32_t v) { if (i >= 64 || !T_SELF_OK || !t_self) r
  * that time - where a run that looks stuck actually is. Each thread prints its
  * own registers and call trail from a signal handler (they are thread-local). */
 #include <signal.h>
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 static void watchdog_sig(int sig) { (void)sig; tm_dump_state("watchdog"); }
 static void *watchdog_main(void *arg) {
     int first = ((int *)arg)[0], every = ((int *)arg)[1];
@@ -268,13 +271,31 @@ int tm_run(const char *exe_path) {
     tm_machine_lock();
     tm_thread_attach_main(16u << 20);
     watchdog_start();
-    tm_status("Image mapped, %u lifted functions available", recomp_dispatch_count);
     tm_tracks_import();       /* community tracks dropped into <user>/ImportTracks (tracks.c) */
     tm_video_register();      /* native VP8 decoder in place of the game's (video.c) */
     tm_tweaks_register();     /* optional deviations from the original (tweaks.c) */
     tm_lan_register();        /* LAN host/join (lan.c) */
     tm_guards_register();     /* answers for reads through NULL objects (guards.c) */
     tm_parallel_register();   /* functions that run outside the machine lock */
+#ifdef TM_LAZY_JIT
+    {
+        char cdir[1100];
+        const char *env_cdir = getenv("TM_JIT_CACHE_DIR");
+        if (env_cdir && *env_cdir) snprintf(cdir, sizeof cdir, "%s", env_cdir);
+        else snprintf(cdir, sizeof cdir, "%s/jit-cache", g_user_dir);
+        uint32_t eh_vas[512];
+        uint32_t eh_n = tm_eh_fill_vas(eh_vas, 512);
+        uint32_t hook_vas[128];
+        uint32_t hook_n = tm_hook_fill_vas(hook_vas, 128);
+        tm_jit_init(cdir, g_image.image_base, (const uint8_t *)G2H(g_image.image_base),
+                    g_image.size_of_image, eh_vas, eh_n, hook_vas, hook_n);
+        uint64_t comp = 0, cached = 0;
+        tm_jit_stats(&comp, &cached);
+        tm_status("Lazy JIT ready (%llu cached functions)", (unsigned long long)cached);
+    }
+#else
+    tm_status("Image mapped, %u lifted functions available", recomp_dispatch_count);
+#endif
     tm_load_lifted_modules(); /* bundled DLLs recompiled as extra modules */
     tm_tls_callbacks(1);      /* DLL_PROCESS_ATTACH */
     tm_status("Running original entry point %08X", g_image.entry);

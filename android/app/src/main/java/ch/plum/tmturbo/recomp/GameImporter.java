@@ -258,6 +258,20 @@ final class GameImporter {
 
     private Result checkExe() throws IOException {
         File exe = new File(dest, "TrackmaniaTurbo.exe");
+        if (BuildConfig.LAZY_JIT) {
+            if (!exe.isFile() || exe.length() < 0x1000) {
+                exe.delete();
+                return new Result(false, S.t(R.string.imp_no_exe_dir), 0, done);
+            }
+            byte[] hdr = new byte[2];
+            try (InputStream in = new FileInputStream(exe)) {
+                if (in.read(hdr) != 2 || hdr[0] != 'M' || hdr[1] != 'Z') {
+                    exe.delete();
+                    return new Result(false, S.t(R.string.imp_no_exe_dir), 0, done);
+                }
+            }
+            return null;
+        }
         String h = sha256(exe);
         if (!EXE_SHA256.equals(h)) {
             exe.delete();
@@ -269,9 +283,10 @@ final class GameImporter {
     private Result finish(int n) throws IOException {
         if (!installed(dest)) return new Result(false, S.t(R.string.imp_incomplete), n, done);
         File exe = new File(dest, "TrackmaniaTurbo.exe");
-        if (!EXE_SHA256.equals(sha256(exe))) return checkExe();
+        String h = sha256(exe);
+        if (!BuildConfig.LAZY_JIT && !EXE_SHA256.equals(h)) return checkExe();
         try (FileOutputStream o = new FileOutputStream(new File(dest, MARKER))) {
-            o.write(("sha256=" + EXE_SHA256 + "\nfiles=" + n + "\nbytes=" + done + "\n").getBytes("UTF-8"));
+            o.write(("sha256=" + h + "\nfiles=" + n + "\nbytes=" + done + "\n").getBytes("UTF-8"));
         }
         return new Result(true, S.f(R.string.imp_done, n, done / 1e9), n, done);
     }

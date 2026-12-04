@@ -7,13 +7,19 @@ set(TM_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(PCRECOMP ${TM_ROOT}/third_party/pcrecomp)
 set(GEN_DIR "" CACHE PATH "generated recomp_*.c")
 set(STUB OFF CACHE BOOL "stub dispatch (runtime-only build)")
+option(TM_LAZY_JIT "Build clean-room Lazy JIT arm64 library (zero generated C)" OFF)
+set(TM_JIT_LIB "" CACHE FILEPATH "path to arm64 libtmjit.a when TM_LAZY_JIT=ON")
 set(DXVK_SOURCE ${TM_ROOT}/work/dxvk-source CACHE PATH "prepared DXVK")
 file(GLOB RT_SOURCES CONFIGURE_DEPENDS ${TM_ROOT}/runtime/src/*.c)
 # RECOMP_CPU_STRUCT + RECOMP_CPU_TLS_SLOT=2: the guest machine state is one object per
 # thread, found through bionic's TLS_SLOT_APP (free for apps since Android 10). Separate
 # __thread variables cost a call into the linker's TLS resolver per access in a shared
 # library -- 30 % of the game's main thread before this.
-set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH)
+if(TM_LAZY_JIT)
+  set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH TM_LAZY_JIT)
+else()
+  set(COMMON_DEFS RECOMP_STRICT_ICALL RECOMP_X87_WINDOW "RECOMP_TLS=__thread" RECOMP_CPU_STRUCT RECOMP_CPU_TLS_SLOT=2 RECOMP_FAST_DISPATCH)
+endif()
 
 # DXVK backend (d3d11+dxgi) + Android WSI + the guest<->native D3D11 bridge
 add_subdirectory(${TM_ROOT}/gfx/dxvk dxvk)
@@ -24,7 +30,9 @@ target_compile_definitions(tm_bridge PRIVATE ${COMMON_DEFS})
 target_compile_options(tm_bridge PRIVATE -O2 -g -w -fno-strict-aliasing -fsigned-char)
 set_property(TARGET tm_bridge PROPERTY POSITION_INDEPENDENT_CODE ON)
 
-if(STUB)
+if(TM_LAZY_JIT)
+  set(GEN_OBJS "")
+elseif(STUB)
   set(GEN_OBJS ${TM_ROOT}/work/stubgen/stub_dispatch.c)
 else()
   file(GLOB GEN_SOURCES CONFIGURE_DEPENDS ${GEN_DIR}/recomp_*.c ${TM_ROOT}/gen/extra/extra_recomp_*.c
@@ -62,6 +70,12 @@ target_compile_options(tmturbo PRIVATE -O2 -g -Wall -Wno-unused-parameter -Wno-m
 add_subdirectory(${TM_ROOT}/audio audio)
 target_compile_definitions(tmturbo PRIVATE TM_HAVE_OPENAL)
 target_link_libraries(tmturbo PRIVATE tm_bridge tm_dxvk tm_audio vulkan log android m)
+if(TM_LAZY_JIT)
+  if(NOT EXISTS "${TM_JIT_LIB}")
+    message(FATAL_ERROR "TM_LAZY_JIT=ON requires TM_JIT_LIB pointing to libtmjit.a (got '${TM_JIT_LIB}')")
+  endif()
+  target_link_libraries(tmturbo PRIVATE "${TM_JIT_LIB}")
+endif()
 # Native VP8 decoder for the game's video (runtime/src/video.c); built by tools/build_libvpx.sh.
 set(TM_VPX_LIB ${TM_ROOT}/work/libvpx-android/libvpx.a)
 if(EXISTS ${TM_VPX_LIB})

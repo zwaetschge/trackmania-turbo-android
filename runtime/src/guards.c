@@ -17,6 +17,9 @@
  * that for a field address in the NULL page instead of letting the read fault.
  */
 #include "tmrt.h"
+#ifdef TM_LAZY_JIT
+#include "tm_jit.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -26,7 +29,11 @@ static recomp_func_t g_orig_member_nod;
 
 static void guard_member_nod(void) {
     uint32_t field = rd32(g_esp + 4), path = rd32(g_esp + 8);
+#ifdef TM_LAZY_JIT
+    if (field >= 0x10000u) { tm_jit_call_original(VA_MEMBER_NOD_ACCESS); return; }
+#else
     if (field >= 0x10000u) { g_orig_member_nod(); return; }
+#endif
     static int logged;
     if (logged++ < 20) {
         /* the path: depth byte, count byte, member infos inline at +4 (up to 2) or at [+0x14] */
@@ -44,6 +51,10 @@ static void guard_member_nod(void) {
 }
 
 void tm_guards_register(void) {
+#ifdef TM_LAZY_JIT
+    tm_add_override(VA_MEMBER_NOD_ACCESS, guard_member_nod);
+#else
     g_orig_member_nod = recomp_lookup(VA_MEMBER_NOD_ACCESS);
     if (g_orig_member_nod) tm_add_override(VA_MEMBER_NOD_ACCESS, guard_member_nod);
+#endif
 }

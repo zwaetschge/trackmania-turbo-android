@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_subtitle">"Android · recompilation statique"</string>
+    <string name="app_subtitle_lazy">"Android · Clean-Room Lazy JIT"</string>
     <string name="version">"Version %1$s"</string>
     <string name="status_ready">"Données du jeu prêtes"</string>
     <string name="status_none">"Aucune donnée de jeu"</string>
@@ -76,4 +77,7 @@
     <string name="imp_done">"Données du jeu importées : %1$d fichiers, %2$.1f Go."</string>
     <string name="touch_gas">"GAZ"</string>
     <string name="touch_brake">"FREIN"</string>
+    <string name="btn_clear_jit">"VIDER LE CACHE JIT"</string>
+    <string name="btn_clear_jit_size">"VIDER LE CACHE JIT (%1$.1f Mo)"</string>
+    <string name="jit_cleared">"Cache JIT vidé."</string>
 </resources>
