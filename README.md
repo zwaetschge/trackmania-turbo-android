@@ -2,7 +2,7 @@
 
 The PC version of **Trackmania Turbo** as a native Android app (`arm64-v8a`), playable offline, available in **two modes** sharing the same native Android runtime (custom Win32 kernel32/user32/Winsock/XInput, Direct3D 11 → Vulkan via **DXVK Native**, **OpenAL Soft** audio, native **libvpx** VP8 video):
 
-1. **Clean-Room On-Device Lazy JIT (`v0.15.0`, Prebuilt APK available — Bring Your Own PC Files):** Embeds a clean-room Rust/Cranelift x86-32 → ARM64 JIT compiler (`jit/` → `libtmjit.a`) that compiles `TrackmaniaTurbo.exe`, `audiomotors_shared_mt.dll`, and `libwebp.dll` on demand directly on your Android device and caches the compiled ARM64 code on disk (`user/jit-cache/`). The **4.6 MB** Lazy JIT APK contains **zero game code, zero lifted functions, and zero game assets** — just install it from [GitHub Releases](https://github.com/zwaetschge/trackmania-turbo-android/releases) and import your own PC copy of Trackmania Turbo.
+1. **Clean-Room On-Device Lazy JIT (`v0.15.1`, Prebuilt APK available — Bring Your Own PC Files):** Embeds a clean-room Rust/Cranelift x86-32 → ARM64 JIT compiler (`jit/` → `libtmjit.a`) that compiles `TrackmaniaTurbo.exe`, `audiomotors_shared_mt.dll`, and `libwebp.dll` on demand directly on your Android device and caches the compiled ARM64 code on disk (`user/jit-cache/`). The **4.6 MB** Lazy JIT APK contains **zero game code, zero lifted functions, and zero game assets** — just install it from [GitHub Releases](https://github.com/zwaetschge/trackmania-turbo-android/releases) and import your own PC copy of Trackmania Turbo.
 2. **Static AOT Recompilation (Build It Yourself):** Translates the x86 code of `TrackmaniaTurbo.exe` ahead-of-time to C and compiles it natively for ARM64 for maximum peak frame rate (locked 60 fps). Because a statically recompiled APK contains code lifted from your local PC binaries, no static AOT APK is distributed — build it locally for personal use only via `./build.sh "/path/to/Trackmania Turbo"`.
 
 **No game files are distributed here.** You must supply your own legally purchased PC copy of Trackmania Turbo (`TrackmaniaTurbo.exe`, `GameData/`, `Packs/`, DLLs).
@@ -44,7 +44,7 @@ The PC version of **Trackmania Turbo** as a native Android app (`arm64-v8a`), pl
 
 ### Option A: Clean-Room Lazy JIT APK (No Game Files Needed to Build)
 
-Download `TrackmaniaTurbo-Android-Lazy-0.15.0.apk` (~4.6 MB) from [GitHub Releases](https://github.com/zwaetschge/trackmania-turbo-android/releases), or build it yourself with zero game files required:
+Download `TrackmaniaTurbo-Android-Lazy-0.15.1.apk` (~4.6 MB) from [GitHub Releases](https://github.com/zwaetschge/trackmania-turbo-android/releases), or build it yourself with zero game files required:
 
 ```sh
 git clone https://github.com/zwaetschge/trackmania-turbo-android.git
@@ -52,7 +52,7 @@ cd trackmania-turbo-android
 ./build.sh --lazy
 ```
 
-Result: `out/TrackmaniaTurbo-Android-Lazy-0.15.0.apk` (~4.6 MB, 100% clean-room; builds in ~1–2 minutes).
+Result: `out/TrackmaniaTurbo-Android-Lazy-0.15.1.apk` (~4.6 MB, 100% clean-room; builds in ~1–2 minutes).
 
 ### Option B: Static AOT Recompilation APK (Build From Your Own PC Copy)
 
@@ -115,8 +115,8 @@ afterwards.
   "My Tracks".
 - **60 fps**, stable (default). 120 fps can be selected, but Android drops the display to 60 Hz
   once the device gets warm.
-- No Ubisoft Connect needed: the runtime answers the game's Uplay calls like Uplay's own offline
-  mode.
+- No Ubisoft Connect or Steam desktop client needed: both the Ubisoft Connect and Steam PC editions
+  run offline (`runtime/src/uplay.c` and `runtime/src/steam.c`).
 
 ## What doesn't work
 

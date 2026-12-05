@@ -228,18 +228,7 @@ static void shim_GetOpenFileNameW(void) { RET(0, 1); }
 static void shim_GetSaveFileNameW(void) { RET(0, 1); }
 static void shim_CommDlgExtendedError(void) { RET(0, 0); }
 
-/* ------------------------------------------------------------ Steamworks (cdecl) */
-static void shim_SteamAPI_Init(void) { TM_INFO("SteamAPI_Init: Steam not available"); RETC(0); }
-static void shim_SteamAPI_IsSteamRunning(void) { RETC(0); }
-static void shim_SteamAPI_Shutdown(void) { RETC(0); }
-static void shim_SteamAPI_RunCallbacks(void) { RETC(0); }
-static void shim_SteamAPI_RegisterCallback(void) { RETC(0); }
-static void shim_SteamAPI_UnregisterCallback(void) { RETC(0); }
-static void shim_SteamAPI_RegisterCallResult(void) { RETC(0); }
-static void shim_SteamAPI_UnregisterCallResult(void) { RETC(0); }
-static void shim_SteamAPI_GetHSteamUser(void) { RETC(0); }
-static void shim_SteamAPI_GetHSteamPipe(void) { RETC(0); }
-static void shim_SteamInternal_CreateInterface(void) { RETC(0); }
+/* Steamworks (steam_api.dll) lives in runtime/src/steam.c. */
 
 /* ------------------------------------------------------------ OpenVR (cdecl) */
 static void shim_VR_IsHmdPresent(void) { RETC(0); }
@@ -273,11 +262,6 @@ static const tm_shim_def misc_shims[] = {
     TM_SHIM("setupapi.dll", SetupDiGetDeviceInterfaceDetailW), TM_SHIM("setupapi.dll", SetupDiOpenDevRegKey),
     TM_SHIM("gdi32.dll", CreateDCA), TM_SHIM("gdi32.dll", DeleteDC), TM_SHIM("gdi32.dll", ExtEscape), TM_SHIM("gdi32.dll", GetDIBits),
     TM_SHIM("comdlg32.dll", GetOpenFileNameW), TM_SHIM("comdlg32.dll", GetSaveFileNameW), TM_SHIM("comdlg32.dll", CommDlgExtendedError),
-#define ST(n) TM_SHIM("steam_api.dll", n)
-    ST(SteamAPI_Init), ST(SteamAPI_IsSteamRunning), ST(SteamAPI_Shutdown), ST(SteamAPI_RunCallbacks),
-    ST(SteamAPI_RegisterCallback), ST(SteamAPI_UnregisterCallback), ST(SteamAPI_RegisterCallResult),
-    ST(SteamAPI_UnregisterCallResult), ST(SteamAPI_GetHSteamUser), ST(SteamAPI_GetHSteamPipe), ST(SteamInternal_CreateInterface),
-#undef ST
 #define VR(n) TM_SHIM("openvr_api.dll", n)
     VR(VR_IsHmdPresent), VR(VR_IsRuntimeInstalled), VR(VR_InitInternal), VR(VR_ShutdownInternal), VR(VR_GetInitToken),
     VR(VR_IsInterfaceVersionValid), VR(VR_GetGenericInterface), VR(VR_GetVRInitErrorAsSymbol),
@@ -286,8 +270,10 @@ static const tm_shim_def misc_shims[] = {
 
 void tm_user32_register(void);
 void tm_uplay_register(void);
+void tm_steam_register(void);
 void tm_misc_register(void) {
     tm_register_shims(misc_shims, sizeof misc_shims / sizeof misc_shims[0]);
     tm_user32_register();
     tm_uplay_register();
+    tm_steam_register();
 }

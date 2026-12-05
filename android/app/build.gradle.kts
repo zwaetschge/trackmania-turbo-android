@@ -9,8 +9,8 @@ android {
         applicationId = "ch.plum.tmturbo.recomp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.15.0"
+        versionCode = 20
+        versionName = "0.15.1"
         buildConfigField("boolean", "LAZY_JIT", lazyJit.toString())
         ndk { abiFilters += "arm64-v8a" }
     }
