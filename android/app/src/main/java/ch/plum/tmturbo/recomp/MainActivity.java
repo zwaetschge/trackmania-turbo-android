@@ -71,8 +71,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     private View overlay;
     private Launcher launcher;
     private SharedPreferences prefs;
+    private VulkanDriverManager driverManager;
     private volatile GameImporter importer;
-    static final int REQ_TREE = 11, REQ_ZIP = 12;
+    static final int REQ_TREE = 11, REQ_ZIP = 12, REQ_DRIVER = 15, REQ_EXPORT_LOG = 16;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private static boolean started;      // the game runs once per process, whatever happens to the activity
     private boolean surfaceReady, startPending, overlayPinned, resumed;
@@ -198,6 +199,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         frame.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+        driverManager = new VulkanDriverManager(this);
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             pm.addThermalStatusListener(getMainExecutor(), this::onThermal);
@@ -228,6 +230,25 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 File[] fs = d.listFiles();
                 if (fs != null) for (File f : fs) f.delete();
             }
+            @Override public String customDriverName() {
+                VulkanDriverManager.DriverInfo info = driverManager != null ? driverManager.getInstalled() : null;
+                return info != null ? info.name : "";
+            }
+            @Override public void importVulkanDriver() { pickVulkanDriver(); }
+            @Override public void removeVulkanDriver() {
+                if (driverManager != null) driverManager.remove();
+                if ("custom".equals(prefs.getString("driver", "auto"))) {
+                    prefs.edit().putString("driver", "auto").apply();
+                }
+                launcher.setStatusNotice(S.t(R.string.driver_removed));
+            }
+            @Override public void copyLog() {
+                String tail = buildDiagnosticLog(new File(userDir(), "tmrecomp.log"));
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("TMRecomp log", tail));
+                launcher.setStatusNotice(S.t(R.string.log_copied));
+            }
+            @Override public void exportLog() { createExportLogDocument(); }
         });
         frame.addView(launcher.root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         launcher.root.setVisibility(started ? View.GONE : View.VISIBLE);
@@ -434,6 +455,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivityForResult(i, REQ_TREE); } catch (Exception e) { launcher.importFinished(false, S.f(R.string.no_picker, e.getMessage())); }
     }
+    void pickVulkanDriver() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+        try { startActivityForResult(i, REQ_DRIVER); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
+    }
+    void createExportLogDocument() {
+        String ts = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(new java.util.Date());
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "tmturbo-recomp-log-" + ts + ".txt");
+        try { startActivityForResult(i, REQ_EXPORT_LOG); } catch (Exception e) { launcher.setStatusNotice(S.f(R.string.no_picker, e.getMessage())); }
+    }
     void pickZip() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
@@ -443,6 +479,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_EXPORT_LOG) {
+            if (res != RESULT_OK || data == null || data.getData() == null) return;
+            final Uri outUri = data.getData();
+            new Thread(() -> {
+                String err = writeFullDiagnosticExport(outUri);
+                String name = queryUriDisplayName(outUri);
+                ui.post(() -> {
+                    if (err == null) launcher.setStatusNotice(S.f(R.string.log_exported, name));
+                    else launcher.setStatusNotice(S.f(R.string.log_export_failed, err));
+                });
+            }, "log-export").start();
+            return;
+        }
+        if (req == REQ_DRIVER) {
+            if (res != RESULT_OK || data == null || data.getData() == null || driverManager == null) return;
+            Uri drvUri = data.getData();
+            launcher.setStatusNotice(S.t(R.string.driver_importing));
+            new Thread(() -> {
+                VulkanDriverManager.ImportResult r = driverManager.importUri(drvUri);
+                ui.post(() -> {
+                    if (r.ok && r.info != null) {
+                        prefs.edit().putString("driver", "custom").apply();
+                    }
+                    launcher.setStatusNotice(r.message);
+                    launcher.refreshPage();
+                });
+            }, "driver-import").start();
+            return;
+        }
         if (res != RESULT_OK || data == null || data.getData() == null) { launcher.showImport(); return; }
         Uri uri = data.getData();
         long zipSize = -1;
@@ -558,6 +623,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         String envs = getIntent().getStringExtra("env");
         envs = envs == null ? "" : ";" + envs + ";";
         if (!envs.contains(";TM_MAX_FPS=")) nativeSetEnv("TM_MAX_FPS", Launcher.get(prefs, "fps"));
+        if (!envs.contains(";TM_VK_DRIVER=")) {
+            String drvMode = Launcher.get(prefs, "driver");
+            VulkanDriverManager.DriverInfo customDrv = driverManager != null ? driverManager.getInstalled() : null;
+            if ("custom".equals(drvMode) && customDrv != null) {
+                nativeSetEnv("TM_VK_DRIVER", "custom");
+                nativeSetEnv("TM_VK_DRIVER_DIR", customDrv.dir.getAbsolutePath());
+                nativeSetEnv("TM_VK_DRIVER_LIB", customDrv.libraryName);
+                nativeSetEnv("TM_VK_DRIVER_NAME", customDrv.name);
+            } else {
+                nativeSetEnv("TM_VK_DRIVER", "custom".equals(drvMode) ? "auto" : drvMode);
+                nativeSetEnv("TM_VK_DRIVER_DIR", "");
+                nativeSetEnv("TM_VK_DRIVER_LIB", "");
+                nativeSetEnv("TM_VK_DRIVER_NAME", "");
+            }
+        }
         requestRefreshRate(surfaceHolderSurface());
         if (thermalCapFps > 0) nativeSetMaxFps(thermalCapFps);
         if (!envs.contains(";TM_HUD_CALM=")) nativeSetEnv("TM_HUD_CALM", Launcher.get(prefs, "hudcalm"));
@@ -607,6 +687,124 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
             poll();
         }, 300);
+    }
+
+    String buildDiagnosticHeader(File f) {
+        StringBuilder hdr = new StringBuilder();
+        String ver = "?";
+        long vcode = 0;
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            ver = pi.versionName;
+            vcode = pi.getLongVersionCode();
+        } catch (Exception ignored) { }
+        String drvMode = Launcher.get(prefs, "driver");
+        VulkanDriverManager.DriverInfo custom = driverManager != null ? driverManager.getInstalled() : null;
+        hdr.append("=== Trackmania Turbo Recomp Diagnostics ===\n");
+        hdr.append("App: v").append(ver).append(" (code ").append(vcode).append(", ")
+                .append(BuildConfig.LAZY_JIT ? "Lazy JIT" : "AOT").append(")\n");
+        hdr.append("Device: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+                .append(" (Android ").append(android.os.Build.VERSION.RELEASE).append(" / API ")
+                .append(android.os.Build.VERSION.SDK_INT).append(")\n");
+        hdr.append("Settings: driver=").append(drvMode);
+        if (custom != null) {
+            hdr.append(" [custom='").append(custom.name).append("' path='").append(custom.libraryFile.getAbsolutePath()).append("']");
+        }
+        hdr.append(" fps=").append(Launcher.get(prefs, "fps")).append('\n');
+        if (f.isFile()) {
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {
+                for (int i = 0; i < 6; i++) {
+                    String line = br.readLine();
+                    if (line == null) break;
+                    if (line.contains("Vulkan driver:")) {
+                        hdr.append("Startup: ").append(line).append('\n');
+                    }
+                }
+            } catch (Exception ignored) { }
+        }
+        return hdr.toString();
+    }
+
+    String buildDiagnosticLog(File f) {
+        return buildDiagnosticHeader(f) + "=== Log tail ===\n" + readLogTail100(f);
+    }
+
+    String queryUriDisplayName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0);
+        } catch (Exception ignored) { }
+        String seg = uri.getLastPathSegment();
+        return seg != null ? seg.substring(seg.lastIndexOf('/') + 1) : "log.txt";
+    }
+
+    String writeFullDiagnosticExport(Uri outUri) {
+        File mainLog = new File(userDir(), "tmrecomp.log");
+        File errLog = new File(userDir(), "stderr.log");
+        try (java.io.OutputStream os = getContentResolver().openOutputStream(outUri, "wt");
+             java.io.BufferedWriter bw = new java.io.BufferedWriter(new java.io.OutputStreamWriter(os, java.nio.charset.StandardCharsets.UTF_8))) {
+            if (os == null) return "cannot open destination";
+            bw.write(buildDiagnosticHeader(mainLog));
+            bw.write("=== Full tmrecomp.log ===\n");
+            appendFilteredLog(bw, mainLog, 4 * 1024 * 1024);
+            if (errLog.isFile() && errLog.length() > 0) {
+                bw.write("\n=== stderr.log ===\n");
+                appendFilteredLog(bw, errLog, 1024 * 1024);
+            }
+            bw.flush();
+            return null;
+        } catch (Exception e) {
+            return e.getMessage() != null ? e.getMessage() : e.toString();
+        }
+    }
+
+    static void appendFilteredLog(java.io.BufferedWriter bw, File f, long maxBytes) throws java.io.IOException {
+        if (!f.isFile()) { bw.write("(no log yet)\n"); return; }
+        long written = 0;
+        int skippedTeardown = 0;
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.contains("VirtualFree(") || line.contains("DeleteCriticalSection(")) {
+                    skippedTeardown++;
+                    continue;
+                }
+                if (skippedTeardown > 0) {
+                    String note = "... (" + skippedTeardown + " teardown lines collapsed)\n";
+                    bw.write(note);
+                    written += note.length();
+                    skippedTeardown = 0;
+                }
+                if (written + line.length() + 1 > maxBytes) {
+                    bw.write("\n... (truncated at " + (maxBytes / 1024) + " KB)\n");
+                    return;
+                }
+                bw.write(line);
+                bw.write('\n');
+                written += line.length() + 1;
+            }
+        }
+        if (skippedTeardown > 0) {
+            bw.write("... (" + skippedTeardown + " teardown lines collapsed)\n");
+        }
+    }
+
+    static String readLogTail100(File f) {
+        if (!f.isFile()) return "(no log yet)";
+        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(f, "r")) {
+            long len = raf.length();
+            int cap = (int) Math.min(len, 32768L);
+            raf.seek(len - cap);
+            byte[] buf = new byte[cap];
+            raf.readFully(buf);
+            String text = new String(buf, java.nio.charset.StandardCharsets.UTF_8);
+            String[] lines = text.split("\n");
+            int start = Math.max(0, lines.length - 100);
+            StringBuilder sb = new StringBuilder();
+            for (int i = start; i < lines.length; i++) sb.append(lines[i]).append('\n');
+            return sb.toString();
+        } catch (Exception e) {
+            return "Log read error: " + e.getMessage();
+        }
     }
 
     // ---- input: gamepad -> XInput controller 0, keyboard -> Windows keys ----------

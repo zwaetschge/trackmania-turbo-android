@@ -526,7 +526,14 @@ uint32_t tm_wait_multiple(uint32_t n, const uint32_t *hs, int all, uint32_t ms) 
     for (uint32_t i = 0; i < n; i++) {
         if (hs[i] == TM_PSEUDO_THREAD || hs[i] == TM_PSEUDO_PROCESS) { objs[i] = NULL; continue; }
         objs[i] = tm_handle_get(hs[i], 0);
-        if (!objs[i]) { TM_WARN("wait on invalid handle %08X from %08X", hs[i], g_cur_func); tm_set_last_error(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
+        if (!objs[i]) {
+            static uint32_t invalid_wait_warns = 0;
+            uint32_t n_warn = __sync_fetch_and_add(&invalid_wait_warns, 1);
+            if (n_warn < 5) TM_WARN("wait on invalid handle %08X from %08X", hs[i], g_cur_func);
+            else if (n_warn == 5) TM_WARN("wait on invalid handle: suppressing further warnings");
+            tm_set_last_error(ERROR_INVALID_HANDLE);
+            return WAIT_FAILED;
+        }
     }
     uint64_t start = tm_now_ns();
     uint32_t result = WAIT_TIMEOUT;

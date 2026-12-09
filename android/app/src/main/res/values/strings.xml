@@ -82,4 +82,21 @@
     <string name="btn_clear_jit">"CLEAR JIT CACHE"</string>
     <string name="btn_clear_jit_size">"CLEAR JIT CACHE (%1$.1f MB)"</string>
     <string name="jit_cleared">"JIT cache cleared."</string>
+    <string name="set_driver">"Vulkan driver"</string>
+    <string name="set_driver_vals">"Auto|Bundled Turnip|System"</string>
+    <string name="set_driver_custom">"Custom (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORT CUSTOM VULKAN DRIVER (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"REMOVE CUSTOM DRIVER (%1$s)"</string>
+    <string name="driver_importing">"Importing custom Vulkan driver …"</string>
+    <string name="driver_import_ok">"Custom Vulkan driver installed: %1$s"</string>
+    <string name="driver_import_failed">"Custom driver import failed: %1$s"</string>
+    <string name="driver_import_invalid">"Unsupported file: pick an Adrenotools .zip or an arm64 .so driver."</string>
+    <string name="driver_import_no_so">"No .so Vulkan driver library found inside this ZIP."</string>
+    <string name="driver_import_not_arm64">"The selected driver is not a 64-bit ARM (arm64-v8a) library."</string>
+    <string name="driver_removed">"Custom Vulkan driver removed (reset to Auto)."</string>
+    <string name="btn_copy_log">"COPY LOG (100 LINES)"</string>
+    <string name="btn_export_log">"EXPORT LOG (GITHUB)"</string>
+    <string name="log_copied">"Last 100 log lines copied to clipboard."</string>
+    <string name="log_exported">"Log exported for GitHub: %1$s"</string>
+    <string name="log_export_failed">"Log export failed: %1$s"</string>
 </resources>

@@ -823,7 +823,7 @@ CREATE_STATE(dev_CreateSamplerState, CreateSamplerState, D3D11_SAMPLER_DESC, ID3
 static void query_note(uint32_t gq, uint32_t type);      // remember the query's type (defined with the query calls)
 static void dev_CreateQuery(void) {
     auto* d = N<ID3D11Device>(ARG(0)); ID3D11Query* out = nullptr;
-    TM_INFO("CreateQuery type=%u flags=%u", ARG(1)?rd32(ARG(1)):0, ARG(1)?rd32(ARG(1)+4):0);
+    TM_TRACE("CreateQuery type=%u flags=%u", ARG(1)?rd32(ARG(1)):0, ARG(1)?rd32(ARG(1)+4):0);
     HRESULT hr = d->CreateQuery((D3D11_QUERY_DESC*)G2H(ARG(1)), ARG(2) ? &out : nullptr);
     uint32_t gq = SUCCEEDED(hr) && out ? wrap(out, C_QUERY) : 0;
     if (gq && ARG(1)) query_note(gq, rd32(ARG(1)));

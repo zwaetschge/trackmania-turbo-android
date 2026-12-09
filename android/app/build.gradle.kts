@@ -9,8 +9,8 @@ android {
         applicationId = "ch.plum.tmturbo.recomp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.15.1"
+        versionCode = 21
+        versionName = "0.15.2"
         buildConfigField("boolean", "LAZY_JIT", lazyJit.toString())
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -19,7 +19,12 @@ android {
     }
     // libtmturbo.so (runtime + lifted game code) is prebuilt locally with the
     // NDK from the user's own TrackmaniaTurbo.exe; see port/RECOMP_STATUS.md.
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/libvulkan_turnip.so"
+        }
+    }
     buildTypes {
         getByName("debug") { isDebuggable = true }
     }

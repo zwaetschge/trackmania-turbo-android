@@ -61,6 +61,18 @@ replace("src/d3d11/d3d11_swapchain.cpp",
         "    if (status != VK_SUCCESS)\n      RecreateSwapChain(m_vsync);",
         "    if (status != VK_SUCCESS && status != VK_SUBOPTIMAL_KHR)\n      RecreateSwapChain(m_vsync);")
 
+# ---- Custom Vulkan driver hook (system or libadrenotools/custom .so) ------
+replace("src/vulkan/vulkan_loader.cpp",
+        "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;",
+        "#ifdef __ANDROID__\n"
+        "  extern \"C\" PFN_vkGetInstanceProcAddr dxvkAndroidGetInstanceProcAddr();\n"
+        "  static PFN_vkVoidFunction GetInstanceProcAddr(VkInstance instance, const char* name) {\n"
+        "    return dxvkAndroidGetInstanceProcAddr()(instance, name);\n"
+        "  }\n"
+        "#else\n"
+        "  static const PFN_vkGetInstanceProcAddr GetInstanceProcAddr = vkGetInstanceProcAddr;\n"
+        "#endif")
+
 # ---- d3d11 and dxgi live in one library here: one logger instance ---------
 replace("src/dxgi/dxgi_main.cpp", '  Logger Logger::s_instance("dxgi.log");\n', '  // logger instance: see d3d11_main.cpp (single library)\n')
 

@@ -80,4 +80,21 @@
     <string name="btn_clear_jit">"VIDER LE CACHE JIT"</string>
     <string name="btn_clear_jit_size">"VIDER LE CACHE JIT (%1$.1f Mo)"</string>
     <string name="jit_cleared">"Cache JIT vidé."</string>
+    <string name="set_driver">"Pilote Vulkan"</string>
+    <string name="set_driver_vals">"Auto|Turnip intégré|Système"</string>
+    <string name="set_driver_custom">"Personnalisé (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORTER UN PILOTE VULKAN (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"SUPPRIMER LE PILOTE (%1$s)"</string>
+    <string name="driver_importing">"Importation du pilote Vulkan …"</string>
+    <string name="driver_import_ok">"Pilote Vulkan installé : %1$s"</string>
+    <string name="driver_import_failed">"Échec de l\'importation du pilote : %1$s"</string>
+    <string name="driver_import_invalid">"Fichier non pris en charge : choisissez un .zip Adrenotools ou un .so arm64."</string>
+    <string name="driver_import_no_so">"Aucune bibliothèque .so trouvée dans ce ZIP."</string>
+    <string name="driver_import_not_arm64">"Le pilote choisi n\'est pas une bibliothèque ARM 64 bits (arm64-v8a)."</string>
+    <string name="driver_removed">"Pilote Vulkan personnalisé supprimé (retour sur Auto)."</string>
+    <string name="btn_copy_log">"COPIER LE JOURNAL (100 LIGNES)"</string>
+    <string name="btn_export_log">"EXPORTER LE JOURNAL (GITHUB)"</string>
+    <string name="log_copied">"100 dernières lignes copiées dans le presse-papiers."</string>
+    <string name="log_exported">"Journal exporté pour GitHub : %1$s"</string>
+    <string name="log_export_failed">"Échec de l\'exportation du journal : %1$s"</string>
 </resources>

@@ -80,4 +80,21 @@
     <string name="btn_clear_jit">"BORRAR CACHÉ JIT"</string>
     <string name="btn_clear_jit_size">"BORRAR CACHÉ JIT (%1$.1f MB)"</string>
     <string name="jit_cleared">"Caché JIT borrada."</string>
+    <string name="set_driver">"Controlador Vulkan"</string>
+    <string name="set_driver_vals">"Auto|Turnip integrado|Sistema"</string>
+    <string name="set_driver_custom">"Personalizado (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORTAR CONTROLADOR VULKAN (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"ELIMINAR CONTROLADOR (%1$s)"</string>
+    <string name="driver_importing">"Importando controlador Vulkan …"</string>
+    <string name="driver_import_ok">"Controlador Vulkan instalado: %1$s"</string>
+    <string name="driver_import_failed">"Error al importar el controlador: %1$s"</string>
+    <string name="driver_import_invalid">"Archivo no compatible: elige un .zip de Adrenotools o un .so arm64."</string>
+    <string name="driver_import_no_so">"No se encontró ninguna biblioteca .so en este ZIP."</string>
+    <string name="driver_import_not_arm64">"El controlador elegido no es una biblioteca ARM de 64 bits (arm64-v8a)."</string>
+    <string name="driver_removed">"Controlador Vulkan personalizado eliminado (restablecido a Auto)."</string>
+    <string name="btn_copy_log">"COPIAR REGISTRO (100 LÍNEAS)"</string>
+    <string name="btn_export_log">"EXPORTAR REGISTRO (GITHUB)"</string>
+    <string name="log_copied">"Últimas 100 líneas copiadas al portapapeles."</string>
+    <string name="log_exported">"Registro exportado para GitHub: %1$s"</string>
+    <string name="log_export_failed">"Error al exportar el registro: %1$s"</string>
 </resources>

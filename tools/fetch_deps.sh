@@ -13,6 +13,22 @@ clone_tag dxvk-native      https://github.com/Joshua-Ashton/dxvk-native.git nati
 clone_tag openal-soft      https://github.com/kcat/openal-soft.git          1.23.1          # LGPL-2.1
 clone_tag libvpx           https://github.com/webmproject/libvpx.git        v1.14.1         # BSD
 clone_tag nfsu2-recompiled https://github.com/codepdbh/nfsu2-recompiled     v0.14.13        # MIT (two Vulkan headers)
+# Custom Vulkan driver loader (BSD-2-Clause) + optional open-source Mesa Turnip (MIT) for Adreno 6xx/7xx.
+if [ ! -d third_party/libadrenotools/.git ]; then
+  echo "fetch libadrenotools"
+  git clone -q --depth 1 --recursive https://github.com/bylaws/libadrenotools.git third_party/libadrenotools
+fi
+if [ ! -f third_party/turnip/libvulkan_turnip.so ]; then
+  echo "fetch Mesa Turnip v26.0.0-R8 GMEM (MIT open-source Adreno 6xx/7xx Vulkan driver)"
+  mkdir -p third_party/turnip
+  TMPZIP=$(mktemp /tmp/turnip.XXXXXX.zip)
+  if curl -fsSL -o "$TMPZIP" "https://github.com/K11MCH1/AdrenoToolsDrivers/releases/download/v26.0.0-rc08/Turnip_v26.0.0_R8_Gmem.zip"; then
+    python3 -c 'import zipfile, sys; z=zipfile.ZipFile(sys.argv[1]); n=[x for x in z.namelist() if x.endswith(".so")][0]; open(sys.argv[2],"wb").write(z.read(n))' "$TMPZIP" third_party/turnip/libvulkan_turnip.so
+  else
+    echo "warning: could not fetch Turnip ZIP; building without bundled Turnip"
+  fi
+  rm -f "$TMPZIP"
+fi
 # The lifter: upstream pcrecomp (MIT) at 35548b8 plus this port's changes (tools/patches/pcrecomp).
 if [ ! -d third_party/pcrecomp/.git ]; then
   echo "fetch pcrecomp 35548b8 + $(ls tools/patches/pcrecomp/*.patch | wc -l) patches"

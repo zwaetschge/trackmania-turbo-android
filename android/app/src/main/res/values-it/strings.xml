@@ -80,4 +80,21 @@
     <string name="btn_clear_jit">"SVUOTA CACHE JIT"</string>
     <string name="btn_clear_jit_size">"SVUOTA CACHE JIT (%1$.1f MB)"</string>
     <string name="jit_cleared">"Cache JIT svuotata."</string>
+    <string name="set_driver">"Driver Vulkan"</string>
+    <string name="set_driver_vals">"Auto|Turnip integrato|Sistema"</string>
+    <string name="set_driver_custom">"Personalizzato (%1$s)"</string>
+    <string name="btn_import_driver">"IMPORTA DRIVER VULKAN (.ZIP / .SO)"</string>
+    <string name="btn_remove_driver">"RIMUOVI DRIVER (%1$s)"</string>
+    <string name="driver_importing">"Importazione driver Vulkan …"</string>
+    <string name="driver_import_ok">"Driver Vulkan installato: %1$s"</string>
+    <string name="driver_import_failed">"Importazione driver non riuscita: %1$s"</string>
+    <string name="driver_import_invalid">"File non supportato: scegli uno .zip Adrenotools o un .so arm64."</string>
+    <string name="driver_import_no_so">"Nessuna libreria .so trovata in questo ZIP."</string>
+    <string name="driver_import_not_arm64">"Il driver scelto non è una libreria ARM 64 bit (arm64-v8a)."</string>
+    <string name="driver_removed">"Driver Vulkan personalizzato rimosso (reimpostato su Auto)."</string>
+    <string name="btn_copy_log">"COPIA LOG (100 RIGHE)"</string>
+    <string name="btn_export_log">"ESPORTA LOG (GITHUB)"</string>
+    <string name="log_copied">"Ultime 100 righe copiate negli appunti."</string>
+    <string name="log_exported">"Log esportato per GitHub: %1$s"</string>
+    <string name="log_export_failed">"Esportazione log non riuscita: %1$s"</string>
 </resources>

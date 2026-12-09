@@ -352,7 +352,7 @@ static void shim_D3DReflect(void) {
     r->cbufs = calloc((size_t)(r->ncbufs > 0 ? r->ncbufs : 1), sizeof(CbufRef));
     r->self = tm_com_new(&c_refl, r);
     if (ppout) wr32(ppout, r->self);
-    TM_INFO("D3DReflect: %u cbuffers, %u bindings, %u in, %u out (prog %08X)",
+    TM_TRACE("D3DReflect: %u cbuffers, %u bindings, %u in, %u out (prog %08X)",
             r->cbuf_count, r->bind_count, r->in_count, r->out_count, r->version);
     RET(S_OK, 4);
 }

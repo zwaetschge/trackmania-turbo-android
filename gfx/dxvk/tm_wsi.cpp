@@ -8,6 +8,7 @@
 // presentation target is set by the platform layer (tm_wsi_set_window on
 // Android, tm_wsi_host_open on the host).
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -44,6 +45,9 @@ Display* g_display = nullptr;
 Window g_xwindow = 0;
 #endif
 HMONITOR monitor() { return reinterpret_cast<HMONITOR>(uintptr_t{1}); }
+// Vulkan driver entry point DXVK resolves against: system loader by default, or
+// an adrenotools/custom driver loaded before device creation (see vk_driver.cpp).
+std::atomic<PFN_vkGetInstanceProcAddr> g_instance_proc_addr{nullptr};
 bool have_target() {
 #ifdef __ANDROID__
     return g_window != nullptr;
@@ -54,6 +58,11 @@ bool have_target() {
 }
 
 extern "C" {
+void dxvkAndroidSetInstanceProcAddr(PFN_vkGetInstanceProcAddr entry) { g_instance_proc_addr.store(entry); }
+PFN_vkGetInstanceProcAddr dxvkAndroidGetInstanceProcAddr(void) {
+    auto entry = g_instance_proc_addr.load();
+    return entry ? entry : vkGetInstanceProcAddr;
+}
 void tm_wsi_get_screen(uint32_t* w, uint32_t* h) { std::lock_guard<std::mutex> l(g_mu); if (w) *w = g_screen_w; if (h) *h = g_screen_h; }
 void* tm_wsi_window_handle(void) { std::lock_guard<std::mutex> l(g_mu); return g_handle; }
 
@@ -153,7 +162,7 @@ VkResult createSurface(HWND window, const Rc<vk::InstanceFn>& vki, VkSurfaceKHR*
     if (!have_target()) return VK_ERROR_SURFACE_LOST_KHR;
 #ifdef __ANDROID__
     (void)window;
-    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(vkGetInstanceProcAddr(vki->instance(), "vkCreateAndroidSurfaceKHR"));
+    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(dxvkAndroidGetInstanceProcAddr()(vki->instance(), "vkCreateAndroidSurfaceKHR"));
     if (!create) return VK_ERROR_EXTENSION_NOT_PRESENT;
     VkAndroidSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     info.window = g_window;

@@ -197,7 +197,7 @@ static uint32_t open_file(const char *winpath, uint32_t access, uint32_t disp, u
     f->o.kind = TMO_FILE; f->o.destroy = file_destroy; f->fd = fd;
     snprintf(f->path, sizeof f->path, "%s", host);
     uint32_t h = tm_handle_new(&f->o);
-    TM_INFO("CreateFile(%s, acc %X, disp %u) -> %08X", winpath, access, disp, h);
+    TM_TRACE("CreateFile(%s, acc %X, disp %u) -> %08X", winpath, access, disp, h);
     tm_set_last_error((existed && (disp == 2 || disp == 4)) ? 183 : 0);
     return h;
 }
@@ -217,8 +217,17 @@ static void shim_ReadFile(void) {
     uint32_t h = ARG(0), buf = ARG(1), n = ARG(2), got = ARG(3);
     tm_file *f = getf(h);
     if (!f || f->fd < 0) { if (got) wr32(got, 0); tm_set_last_error(6); RET(0, 5); }
+    int fd = f->fd;
+    void *dst = G2H(buf);
     uint64_t t0 = tm_diag_on() ? tm_now_ns() : 0;
-    ssize_t r = read(f->fd, G2H(buf), n);
+    ssize_t r;
+    if (n >= 4096) {
+        tm_machine_unlock();
+        r = read(fd, dst, n);
+        tm_machine_lock();
+    } else {
+        r = read(fd, dst, n);
+    }
     if (t0) tm_diag_add(1, tm_now_ns() - t0);
     if (r < 0) { if (got) wr32(got, 0); tm_set_last_error(win_err(errno)); RET(0, 5); }
     if (got) wr32(got, (uint32_t)r);
@@ -229,7 +238,16 @@ static void shim_WriteFile(void) {
     if (h == 0x14 || h == 0x18) { fwrite(G2H(buf), 1, n, stderr); if (put) wr32(put, n); RET(1, 5); }
     tm_file *f = getf(h);
     if (!f || f->fd < 0) { tm_set_last_error(6); RET(0, 5); }
-    ssize_t r = write(f->fd, G2H(buf), n);
+    int fd = f->fd;
+    const void *src = G2H(buf);
+    ssize_t r;
+    if (n >= 4096) {
+        tm_machine_unlock();
+        r = write(fd, src, n);
+        tm_machine_lock();
+    } else {
+        r = write(fd, src, n);
+    }
     if (r < 0) { tm_set_last_error(win_err(errno)); RET(0, 5); }
     if (put) wr32(put, (uint32_t)r);
     RET(1, 5);

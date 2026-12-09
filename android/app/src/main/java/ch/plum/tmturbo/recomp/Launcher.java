@@ -43,6 +43,11 @@ final class Launcher {
         void languageChanged();              // the "lang" setting changed (S already switched)
         long jitCacheBytes();                // total bytes in user/jit-cache (Lazy JIT only)
         void clearJitCache();                // delete persisted JIT code cache files
+        String customDriverName();           // installed custom Vulkan driver name, or ""
+        void importVulkanDriver();           // SAF picker for custom Vulkan .zip / .so
+        void removeVulkanDriver();           // remove custom Vulkan driver and reset to auto
+        void copyLog();                      // copy diagnostic header + last 100 log lines
+        void exportLog();                    // export full diagnostic log via SAF for GitHub
     }
 
     static final int ACCENT = Color.rgb(255, 196, 0), ACCENT2 = Color.rgb(0, 200, 255);
@@ -345,6 +350,7 @@ final class Launcher {
 
     static final Setting[] SETTINGS = {
             new Setting("lang", R.string.set_lang, S.LANGS, 0),
+            new Setting("driver", R.string.set_driver, "auto|turnip|system", R.string.set_driver_vals),
             new Setting("fps", R.string.set_fps, "60|120|30", R.string.set_fps_vals),
             new Setting("touch", R.string.set_touch, "auto|on|off", R.string.set_touch_vals),
             new Setting("hudcalm", R.string.set_hud, "1|0", R.string.set_hud_vals),
@@ -373,19 +379,51 @@ final class Launcher {
         View first = button(S.f(R.string.btn_player_name, playerName(prefs)), false, x -> act.lanEditName());
         panel.addView(first);
         for (Setting s : SETTINGS) {
+            final String customName = s.key.equals("driver") ? act.customDriverName() : null;
+            final boolean hasCustom = customName != null && !customName.isEmpty();
+            final String[] vals;
+            final String[] labels;
+            if (s.key.equals("driver") && hasCustom) {
+                String[] baseL = S.list(s.labels);
+                vals = new String[s.values.length + 1];
+                labels = new String[baseL.length + 1];
+                System.arraycopy(s.values, 0, vals, 0, s.values.length);
+                System.arraycopy(baseL, 0, labels, 0, baseL.length);
+                vals[s.values.length] = "custom";
+                labels[baseL.length] = S.f(R.string.set_driver_custom, customName);
+            } else {
+                vals = s.values;
+                labels = s.labels == 0 ? S.langLabels() : S.list(s.labels);
+            }
             TextView b = (TextView) button("", false, null);
-            Runnable refresh = () -> b.setText(S.f(R.string.setting_line, S.t(s.label), s.label(prefs)));
+            Runnable refresh = () -> {
+                String cur = s.get(prefs);
+                int idx = 0; for (int k = 0; k < vals.length; k++) if (vals[k].equals(cur)) idx = k;
+                b.setText(S.f(R.string.setting_line, S.t(s.label), labels[Math.min(idx, labels.length - 1)]));
+            };
             refresh.run();
             b.setOnClickListener(x -> {
-                s.next(prefs);
+                String cur = s.get(prefs);
+                int idx = 0; for (int k = 0; k < vals.length; k++) if (vals[k].equals(cur)) idx = k;
+                String next = vals[(idx + 1) % vals.length];
+                prefs.edit().putString(s.key, next).apply();
                 if (s.key.equals("lang")) {          // all texts change: rebuild the page, focus stays here
-                    S.apply(a, s.get(prefs));
+                    S.apply(a, next);
                     focusKey = s.key;
                     act.languageChanged();
                 } else refresh.run();
             });
             panel.addView(b);
             if (s.key.equals(focusKey)) first = b;
+            if (s.key.equals("driver")) {
+                panel.addView(button(S.t(R.string.btn_import_driver), false, x -> act.importVulkanDriver()));
+                if (hasCustom) {
+                    panel.addView(button(S.f(R.string.btn_remove_driver, customName), false, x -> {
+                        act.removeVulkanDriver();
+                        showSettings();
+                    }));
+                }
+            }
         }
         if (BuildConfig.LAZY_JIT) {
             TextView jc = (TextView) button("", false, null);
@@ -401,11 +439,17 @@ final class Launcher {
             });
             panel.addView(jc);
         }
+        panel.addView(button(S.t(R.string.btn_copy_log), false, x -> act.copyLog()));
+        panel.addView(button(S.t(R.string.btn_export_log), false, x -> act.exportLog()));
         TextView note = text(S.t(R.string.settings_note), 12, DIM, false);
         note.setPadding(dp(4), dp(6), dp(4), dp(6));
         panel.addView(note);
         panel.addView(button(S.t(R.string.btn_back), false, x -> showMain()));
         first.requestFocus();
+    }
+
+    void setStatusNotice(String msg) {
+        statusText.setText(msg);
     }
 
     // ------------------------------------------------------------------ widgets

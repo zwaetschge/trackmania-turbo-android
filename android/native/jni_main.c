@@ -33,7 +33,10 @@ static void log_sink(int level, const char *line) {
     pthread_mutex_lock(&g_mu);
     snprintf(g_tail[g_tail_n % TAIL_LINES], 256, "%s", line);
     g_tail_n++;
-    if (g_logfile) { fprintf(g_logfile, "[%u] %s\n", tm_thread_id(), line); fflush(g_logfile); }
+    if (g_logfile) {
+        fprintf(g_logfile, "[%u] %s\n", tm_thread_id(), line);
+        if (level == TM_LOG_ERR || (g_tail_n & 63) == 0) fflush(g_logfile);
+    }
     pthread_mutex_unlock(&g_mu);
 }
 static void status_sink(const char *line) {
@@ -53,6 +56,7 @@ static void on_signal(int sig, siginfo_t *si, void *uc) {
         snprintf(msg, sizeof msg, "signal %d at host address %p in guest function %08X", sig, si->si_addr, fn);
     status_sink(msg);
     TM_ERR("CRASH: %s", msg);
+    if (g_logfile) fflush(g_logfile);
     tm_dump_state(msg);
     sleep(30);   /* keep the process (and status) visible for the UI poll */
     _exit(128 + sig);
@@ -64,11 +68,16 @@ static void fatal_hold(const char *why) {
     for (;;) pause();
 }
 
+void tmLoadCustomVulkanDriver(const char *tempDir);
+const char *tmGetVulkanDriverSummary(void);
+
 static void *boot(void *arg) {
     (void)arg;
     tm_path_set_roots(g_paths[1], g_paths[2], g_paths[3]);
     char lp[1100]; snprintf(lp, sizeof lp, "%s/tmrecomp.log", g_paths[2]);
     g_logfile = fopen(lp, "w");
+    if (g_logfile) setvbuf(g_logfile, NULL, _IOFBF, 16384);
+    TM_INFO("%s", tmGetVulkanDriverSummary());
     int r = tm_run(g_paths[0]);
     tm_status("Guest entry returned %d", r);
     return NULL;
@@ -79,6 +88,7 @@ JNIEXPORT void JNICALL Java_ch_plum_tmturbo_recomp_MainActivity_nativeStart(JNIE
     (void)c;
     jstring s[4] = { exe, game, user, temp };
     for (int i = 0; i < 4; i++) { const char *u = (*env)->GetStringUTFChars(env, s[i], NULL); snprintf(g_paths[i], 1024, "%s", u); (*env)->ReleaseStringUTFChars(env, s[i], u); }
+    tmLoadCustomVulkanDriver(g_paths[3]);
     /* DXVK writes its log and pipeline state cache next to the user data
      * (the process working directory is not writable on Android). */
     setenv("DXVK_LOG_PATH", g_paths[2], 1);
