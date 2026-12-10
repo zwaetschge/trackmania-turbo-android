@@ -147,12 +147,13 @@ static void shim_alSourcePlay(void) { alSourcePlay((int)ARG(0)); RETC(0); }
 static void shim_alSourceStop(void) { alSourceStop((int)ARG(0)); RETC(0); }
 static void shim_alSourceRewind(void) { alSourceRewind((int)ARG(0)); RETC(0); }
 static void shim_alSourcePause(void) { alSourcePause((int)ARG(0)); RETC(0); }
-static void shim_alSourceQueueBuffers(void) { alSourceQueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
+extern void tm_boost_self_priority(int prio);
+static void shim_alSourceQueueBuffers(void) { tm_boost_self_priority(15); alSourceQueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
 static void shim_alSourceUnqueueBuffers(void) { alSourceUnqueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
 static void shim_alGenBuffers(void) { alGenBuffers((int)ARG(0), GP(1)); RETC(0); }
 static void shim_alDeleteBuffers(void) { alDeleteBuffers((int)ARG(0), GP(1)); RETC(0); }
 static void shim_alIsBuffer(void) { RETC(alIsBuffer((int)ARG(0)) ? 1u : 0u); }
-static void shim_alBufferData(void) { alBufferData((int)ARG(0), (int)ARG(1), GP(2), (int)ARG(3), (int)ARG(4)); RETC(0); }
+static void shim_alBufferData(void) { tm_boost_self_priority(15); alBufferData((int)ARG(0), (int)ARG(1), GP(2), (int)ARG(3), (int)ARG(4)); RETC(0); }
 static void shim_alBufferf(void) { alBufferf((int)ARG(0), (int)ARG(1), ARGF(2)); RETC(0); }
 static void shim_alBuffer3f(void) { alBuffer3f((int)ARG(0), (int)ARG(1), ARGF(2), ARGF(3), ARGF(4)); RETC(0); }
 static void shim_alBufferfv(void) { alBufferfv((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }

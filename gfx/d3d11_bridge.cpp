@@ -1348,6 +1348,7 @@ static void fac_GetWindowAssociation(void) { if (ARG(1)) wr32(ARG(1), (uint32_t)
 static void fac_GetParent(void) { if (ARG(2)) wr32(ARG(2), 0); RET(HR_NOINTERFACE, 3); }
 static void fac_CreateSoftwareAdapter(void) { if (ARG(2)) wr32(ARG(2), 0); RET(HR_FAIL, 3); }
 static void fac_IsCurrent(void) { RET(1, 1); }
+static bool g_sc_unorm_fallback = false;
 static void fac_CreateSwapChain(void) {
     IDXGIFactory* f = N<IDXGIFactory>(ARG(0));
     IUnknown* dev = as_unknown(ARG(1));
@@ -1371,6 +1372,23 @@ static void fac_CreateSwapChain(void) {
     desc.Flags = rd32(gd + 56);
     IDXGISwapChain* sc = nullptr;
     HRESULT hr = f->CreateSwapChain(dev, &desc, ARG(3) ? &sc : nullptr);
+    if (FAILED(hr) && (desc.BufferDesc.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+                       desc.BufferDesc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) {
+        DXGI_FORMAT origFmt = desc.BufferDesc.Format;
+        desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sc = nullptr;
+        hr = f->CreateSwapChain(dev, &desc, ARG(3) ? &sc : nullptr);
+        if (FAILED(hr) && (desc.BufferCount > 2 || !desc.Windowed)) {
+            desc.BufferCount = 2;
+            desc.Windowed = 1;
+            sc = nullptr;
+            hr = f->CreateSwapChain(dev, &desc, ARG(3) ? &sc : nullptr);
+        }
+        if (SUCCEEDED(hr)) {
+            g_sc_unorm_fallback = true;
+            TM_WARN("CreateSwapChain: sRGB fmt %u unsupported on driver; fell back to UNORM fmt 28", (unsigned)origFmt);
+        }
+    }
     TM_INFO("CreateSwapChain %ux%u fmt %u -> hr=%08X", desc.BufferDesc.Width, desc.BufferDesc.Height, desc.BufferDesc.Format, (unsigned)hr);
     if (ARG(3)) wr32(ARG(3), SUCCEEDED(hr) ? wrap(sc, C_DXGISWAPCHAIN) : 0);
     RET((uint32_t)hr, 4);
@@ -1695,7 +1713,18 @@ static void sc_GetDesc(void) {
     }
     RET(0, 2);
 }
-static void sc_ResizeBuffers(void) { IDXGISwapChain* s = N<IDXGISwapChain>(ARG(0)); HRESULT hr = s->ResizeBuffers(ARG(1), ARG(2), ARG(3), (DXGI_FORMAT)ARG(4), ARG(5)); RET((uint32_t)hr, 6); }
+static void sc_ResizeBuffers(void) {
+    IDXGISwapChain* s = N<IDXGISwapChain>(ARG(0));
+    DXGI_FORMAT fmt = (DXGI_FORMAT)ARG(4);
+    if (g_sc_unorm_fallback && (fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
+        fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+    HRESULT hr = s->ResizeBuffers(ARG(1), ARG(2), ARG(3), fmt, ARG(5));
+    if (FAILED(hr) && (fmt == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || fmt == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)) {
+        hr = s->ResizeBuffers(ARG(1), ARG(2), ARG(3), DXGI_FORMAT_R8G8B8A8_UNORM, ARG(5));
+        if (SUCCEEDED(hr)) g_sc_unorm_fallback = true;
+    }
+    RET((uint32_t)hr, 6);
+}
 static void sc_ResizeTarget(void) { IDXGISwapChain* s = N<IDXGISwapChain>(ARG(0)); HRESULT hr = s->ResizeTarget((DXGI_MODE_DESC*)G2H(ARG(1))); RET((uint32_t)hr, 2); }
 static void sc_GetContainingOutput(void) { IDXGISwapChain* s = N<IDXGISwapChain>(ARG(0)); IDXGIOutput* o = nullptr; HRESULT hr = s->GetContainingOutput(&o); if (ARG(1)) wr32(ARG(1), SUCCEEDED(hr) ? wrap(o, C_DXGIOUTPUT) : 0); RET((uint32_t)hr, 2); }
 static void sc_SetFullscreenState(void) { RET(HR_OK, 3); }

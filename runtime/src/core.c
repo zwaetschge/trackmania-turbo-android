@@ -401,6 +401,8 @@ typedef struct tm_waiter {
     const void *const *keys;      /* sync waits: what the thread waits for; none = any wake */
     int nkeys;
     int granted;                  /* machine lock: ownership was handed to this waiter */
+    int prio;                     /* Windows thread priority (15 = TIME_CRITICAL audio) */
+    int skips;                    /* anti-starvation counter for lower-priority waiters */
 } tm_waiter;
 static __thread tm_waiter t_waiter;
 static __thread char t_waiter_init;
@@ -414,6 +416,7 @@ static tm_waiter *waiter_self(void) {
     return &t_waiter;
 }
 
+extern int tm_thread_priority(void);
 static pthread_mutex_t g_mach_mu = PTHREAD_MUTEX_INITIALIZER;
 static int g_mach_held;
 static tm_waiter *g_mach_head, *g_mach_tail;
@@ -436,7 +439,7 @@ void tm_machine_lock(void) {
     if (!g_mach_held) g_mach_held = 1;
     else {
         tm_waiter *w = waiter_self();
-        w->granted = 0; w->next = NULL;
+        w->granted = 0; w->next = NULL; w->prio = tm_thread_priority(); w->skips = 0;
         if (g_mach_tail) g_mach_tail->next = w; else g_mach_head = w;
         g_mach_tail = w;
         uint64_t t0 = g_diag > 0 ? tm_now_ns() : 0;
@@ -451,12 +454,22 @@ void tm_machine_unlock(void) {
     if (!t_holds) tm_fatal("machine lock released without being held");
     t_holds = 0;
     pthread_mutex_lock(&g_mach_mu);
-    tm_waiter *w = g_mach_head;
-    if (w) {                                      /* stays held: it now belongs to w */
-        g_mach_head = w->next;
-        if (!g_mach_head) g_mach_tail = NULL;
-        w->granted = 1;
-        pthread_cond_signal(&w->cv);
+    if (g_mach_head) {                            /* stays held: pick highest-priority waiter (audio first) */
+        tm_waiter *best = g_mach_head, *best_prev = NULL;
+        tm_waiter *prev = g_mach_head, *cur = g_mach_head->next;
+        while (cur) {
+            if (cur->prio > best->prio && (cur->prio >= 15 || best->skips < 16)) {
+                best = cur; best_prev = prev;
+            }
+            prev = cur; cur = cur->next;
+        }
+        for (tm_waiter *x = g_mach_head; x && x != best; x = x->next) x->skips++;
+        if (best_prev) best_prev->next = best->next;
+        else g_mach_head = best->next;
+        if (best == g_mach_tail) g_mach_tail = best_prev;
+        best->next = NULL;
+        best->granted = 1;
+        pthread_cond_signal(&best->cv);
     } else g_mach_held = 0;
     pthread_mutex_unlock(&g_mach_mu);
 }

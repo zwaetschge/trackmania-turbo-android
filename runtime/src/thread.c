@@ -208,6 +208,8 @@ int *tm_thread_priority_ptr(uint32_t h) {
     tm_object *o = tm_handle_get(h, TMO_THREAD);
     return o ? &((tm_thread *)o)->priority : NULL;
 }
+int tm_thread_priority(void) { return T_SELF_OK && t_self ? t_self->priority : 0; }
+void tm_boost_self_priority(int prio) { if (T_SELF_OK && t_self && t_self->priority < prio) t_self->priority = prio; }
 
 /* ------------------------------------------------ TLS / FLS slots in the TEB */
 static uint8_t g_tls_used[1088];

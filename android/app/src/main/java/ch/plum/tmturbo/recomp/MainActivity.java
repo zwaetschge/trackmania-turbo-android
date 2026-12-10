@@ -851,8 +851,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
     }
     static boolean isGamepad(InputDevice d) {
         if (d == null || d.isVirtual()) return false;
+        String name = d.getName();
+        if (name != null) {
+            String low = name.toLowerCase(java.util.Locale.ROOT);
+            if (low.contains("fingerprint") || low.contains("uinput-fpc") || low.contains("goodix")
+                    || low.contains("focaltech") || low.contains("silead") || low.contains("touchscreen")
+                    || low.contains("fts_ts") || low.contains("sensor") || low.contains("accel")
+                    || low.contains("gyro") || low.contains("qpnp") || low.contains("gpio-keys")
+                    || low.contains("headset") || low.contains("earphone")) {
+                return false;
+            }
+        }
         int src = d.getSources();
-        return (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        boolean hasGamepadSrc = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+        boolean hasJoystickSrc = (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if (!hasGamepadSrc && !hasJoystickSrc) return false;
+        // Require real gamepad face buttons (A + B) so Xiaomi/POCO/OPPO phantom sensors
+        // never masquerade as a controller, hide TouchPad, or steal XInput slot 0 (#2, #5).
+        boolean[] keys = d.hasKeys(KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B);
+        if (keys == null || keys.length < 2 || !keys[0] || !keys[1]) return false;
+        if (!hasGamepadSrc) {
+            boolean hasStick = d.getMotionRange(MotionEvent.AXIS_X, InputDevice.SOURCE_JOYSTICK) != null
+                    && d.getMotionRange(MotionEvent.AXIS_Y, InputDevice.SOURCE_JOYSTICK) != null;
+            if (!hasStick) return false;
+        }
+        return true;
     }
     /** The XInput slot of an input device (creating one if asked and a slot is free), or -1. */
     int slotFor(int device, boolean create) {

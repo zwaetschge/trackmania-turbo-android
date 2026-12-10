@@ -122,6 +122,8 @@ static bool isTurnipAutoGpu(const std::string& raw, uint32_t vendorId) {
     pos += 6;
     while (pos < lower.size() && !std::isdigit(static_cast<unsigned char>(lower[pos]))) ++pos;
     if (pos >= lower.size()) return false;
+    // Exclude Adreno 610 (Snapdragon 6s Gen 1 / 665 / 680): bundled Turnip v26 GMEM fails to start on a610 (#5).
+    if (lower.compare(pos, 3, "610") == 0) return false;
     return lower[pos] == '6';
 }
 #endif
