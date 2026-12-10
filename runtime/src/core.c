@@ -467,7 +467,7 @@ void tm_machine_unlock(void) {
         tm_waiter *best = g_mach_head, *best_prev = NULL;
         tm_waiter *prev = g_mach_head, *cur = g_mach_head->next;
         while (cur) {
-            if (cur->prio > best->prio && (cur->prio >= 15 || best->skips < 16)) {
+            if (cur->prio > best->prio && best->skips < (cur->prio >= 15 ? 8 : 4)) {
                 best = cur; best_prev = prev;
             }
             prev = cur; cur = cur->next;
