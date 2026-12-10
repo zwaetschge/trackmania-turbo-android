@@ -10,13 +10,11 @@ NDK=$SDK/ndk/27.3.13750724
 CMAKE=$SDK/cmake/3.31.6/bin/cmake
 GEN=${1:-$ROOT/gen}; [ $# -gt 0 ] && shift
 if [ "$GEN" = lazy ]; then
-  if [ ! -f "$ROOT/jit/target/aarch64-linux-android/release/libtmjit.a" ] || [ -n "$FORCE_JIT" ]; then
-    echo "=== building Rust Cranelift Lazy JIT (aarch64-linux-android) ==="
-    CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
-    AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" \
-    CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
-      cargo build --manifest-path "$ROOT/jit/Cargo.toml" --release --target aarch64-linux-android
-  fi
+  echo "=== building Rust Cranelift Lazy JIT (aarch64-linux-android) ==="
+  CC_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
+  AR_aarch64_linux_android="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar" \
+  CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" \
+    cargo build --manifest-path "$ROOT/jit/Cargo.toml" --release --target aarch64-linux-android
   OPTS="-DTM_LAZY_JIT=ON -DTM_JIT_LIB=$ROOT/jit/target/aarch64-linux-android/release/libtmjit.a"
   BD=$ROOT/work/build-android-lazy
 elif [ "$GEN" = stub ]; then

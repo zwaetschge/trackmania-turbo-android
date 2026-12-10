@@ -1549,9 +1549,23 @@ static void cpu_frame(uint64_t work_ns, int fps) {
 static void cpu_frame(uint64_t, int) {}
 #endif
 static uint64_t g_ft_sum_ns, g_ft_present_ns; static uint32_t g_ft_n; static uint32_t g_ft_hist[64];   /* 0.5 ms buckets */
+static uint64_t g_hb_t0, g_hb_work_ns, g_hb_pres_ns; static uint32_t g_hb_frames;
+extern "C" uint32_t __attribute__((weak)) tm_openal_take_queue_count(void);
 static void ft_add(uint64_t work_ns, uint64_t present_ns) {
     g_ft_sum_ns += work_ns; g_ft_present_ns += present_ns; g_ft_n++;
     uint32_t b = (uint32_t)(work_ns / 500000ull); if (b > 63) b = 63; g_ft_hist[b]++;
+    uint64_t now = tm_now_ns();
+    if (!g_hb_t0) g_hb_t0 = now;
+    g_hb_work_ns += work_ns; g_hb_pres_ns += present_ns; g_hb_frames++;
+    if (now - g_hb_t0 >= 10000000000ull && g_hb_frames > 0) {
+        double sec = (double)(now - g_hb_t0) / 1e9;
+        uint32_t alq = tm_openal_take_queue_count ? tm_openal_take_queue_count() : 0;
+        TM_INFO("perf: %.1f fps (%u frames/%.1fs, work %.1f ms, present %.1f ms, al_queue %u)",
+                g_hb_frames / sec, g_hb_frames, sec,
+                g_hb_work_ns / (double)g_hb_frames / 1e6,
+                g_hb_pres_ns / (double)g_hb_frames / 1e6, alq);
+        g_hb_t0 = now; g_hb_work_ns = g_hb_pres_ns = 0; g_hb_frames = 0;
+    }
 }
 static void stats_frame(void) {
     if (g_stats_every < 0) { const char* e = getenv("TM_GFX_STATS"); g_stats_every = e && *e ? (atoi(e) > 0 ? atoi(e) : 300) : 0; g_stats_t0 = tm_now_ns(); }

@@ -148,7 +148,9 @@ static void shim_alSourceStop(void) { alSourceStop((int)ARG(0)); RETC(0); }
 static void shim_alSourceRewind(void) { alSourceRewind((int)ARG(0)); RETC(0); }
 static void shim_alSourcePause(void) { alSourcePause((int)ARG(0)); RETC(0); }
 extern void tm_boost_self_priority(int prio);
-static void shim_alSourceQueueBuffers(void) { tm_boost_self_priority(15); alSourceQueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
+static volatile uint32_t g_al_queue_calls;
+uint32_t tm_openal_take_queue_count(void) { return __atomic_exchange_n(&g_al_queue_calls, 0u, __ATOMIC_RELAXED); }
+static void shim_alSourceQueueBuffers(void) { tm_boost_self_priority(15); __atomic_fetch_add(&g_al_queue_calls, 1u, __ATOMIC_RELAXED); alSourceQueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
 static void shim_alSourceUnqueueBuffers(void) { alSourceUnqueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
 static void shim_alGenBuffers(void) { alGenBuffers((int)ARG(0), GP(1)); RETC(0); }
 static void shim_alDeleteBuffers(void) { alDeleteBuffers((int)ARG(0), GP(1)); RETC(0); }
