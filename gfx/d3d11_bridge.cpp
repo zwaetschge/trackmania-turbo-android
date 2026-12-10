@@ -41,6 +41,7 @@ extern "C" int g_tm_dxvk_implicit_flush;         // DXVK's timer-driven flush (p
 extern "C" int tm_diag_on(void);
 extern "C" uint64_t tm_diag_take(int kind);
 extern "C" void tm_machine_lock(void);
+extern "C" int tm_machine_yield(void);
 extern "C" void tm_map_flush(uint32_t res, uint32_t sub);
 extern "C" void tm_map_invalidate(uint32_t res);
 extern "C" void tm_map_forget(uint32_t res);
@@ -902,10 +903,11 @@ CTX_SET_SHADER(ctx_GSSetShader, GSSetShader, ID3D11GeometryShader)
 CTX_SET_SHADER(ctx_HSSetShader, HSSetShader, ID3D11HullShader)
 CTX_SET_SHADER(ctx_DSSetShader, DSSetShader, ID3D11DomainShader)
 CTX_SET_SHADER(ctx_CSSetShader, CSSetShader, ID3D11ComputeShader)
-static void ctx_DrawIndexed(void) { if (g_sprite_log) sprite_probe(N<ID3D11DeviceContext>(ARG(0)), ARG(1)); CAP_DRAW("DrawIndexed"); lazy_pre_draw(LAZY_INDEXED, ARG(1), ARG(2), (INT)ARG(3), 1, 0); N<ID3D11DeviceContext>(ARG(0))->DrawIndexed(ARG(1), ARG(2), (INT)ARG(3)); RET(0, 4); }
-static void ctx_Draw(void) { CAP_DRAW("Draw"); lazy_pre_draw(LAZY_DRAW, ARG(1), ARG(2), 0, 1, 0); N<ID3D11DeviceContext>(ARG(0))->Draw(ARG(1), ARG(2)); RET(0, 3); }
-static void ctx_DrawIndexedInstanced(void) { CAP_DRAW("DrawIndexedInstanced"); lazy_pre_draw(LAZY_INDEXED, ARG(1), ARG(3), (INT)ARG(4), ARG(2), ARG(5)); N<ID3D11DeviceContext>(ARG(0))->DrawIndexedInstanced(ARG(1), ARG(2), ARG(3), (INT)ARG(4), ARG(5)); RET(0, 6); }
-static void ctx_DrawInstanced(void) { CAP_DRAW("DrawInstanced"); lazy_pre_draw(LAZY_DRAW, ARG(1), ARG(3), 0, ARG(2), ARG(4)); N<ID3D11DeviceContext>(ARG(0))->DrawInstanced(ARG(1), ARG(2), ARG(3), ARG(4)); RET(0, 5); }
+static inline void draw_audio_yield(void) { static uint32_t c; if ((++c & 63u) == 0) tm_machine_yield(); }
+static void ctx_DrawIndexed(void) { if (g_sprite_log) sprite_probe(N<ID3D11DeviceContext>(ARG(0)), ARG(1)); CAP_DRAW("DrawIndexed"); lazy_pre_draw(LAZY_INDEXED, ARG(1), ARG(2), (INT)ARG(3), 1, 0); N<ID3D11DeviceContext>(ARG(0))->DrawIndexed(ARG(1), ARG(2), (INT)ARG(3)); draw_audio_yield(); RET(0, 4); }
+static void ctx_Draw(void) { CAP_DRAW("Draw"); lazy_pre_draw(LAZY_DRAW, ARG(1), ARG(2), 0, 1, 0); N<ID3D11DeviceContext>(ARG(0))->Draw(ARG(1), ARG(2)); draw_audio_yield(); RET(0, 3); }
+static void ctx_DrawIndexedInstanced(void) { CAP_DRAW("DrawIndexedInstanced"); lazy_pre_draw(LAZY_INDEXED, ARG(1), ARG(3), (INT)ARG(4), ARG(2), ARG(5)); N<ID3D11DeviceContext>(ARG(0))->DrawIndexedInstanced(ARG(1), ARG(2), ARG(3), (INT)ARG(4), ARG(5)); draw_audio_yield(); RET(0, 6); }
+static void ctx_DrawInstanced(void) { CAP_DRAW("DrawInstanced"); lazy_pre_draw(LAZY_DRAW, ARG(1), ARG(3), 0, ARG(2), ARG(4)); N<ID3D11DeviceContext>(ARG(0))->DrawInstanced(ARG(1), ARG(2), ARG(3), ARG(4)); draw_audio_yield(); RET(0, 5); }
 static void ctx_DrawAuto(void) { CAP_DRAW("DrawAuto"); lazy_pre_draw(LAZY_UNKNOWN, 0, 0, 0, 0, 0); N<ID3D11DeviceContext>(ARG(0))->DrawAuto(); RET(0, 1); }
 static void ctx_DrawIndexedInstancedIndirect(void) { CAP_DRAW("DrawIndexedInstancedIndirect"); lazy_pre_draw(LAZY_UNKNOWN, 0, 0, 0, 0, 0); N<ID3D11DeviceContext>(ARG(0))->DrawIndexedInstancedIndirect(N<ID3D11Buffer>(ARG(1)), ARG(2)); RET(0, 3); }
 static void ctx_DrawInstancedIndirect(void) { CAP_DRAW("DrawInstancedIndirect"); lazy_pre_draw(LAZY_UNKNOWN, 0, 0, 0, 0, 0); N<ID3D11DeviceContext>(ARG(0))->DrawInstancedIndirect(N<ID3D11Buffer>(ARG(1)), ARG(2)); RET(0, 3); }

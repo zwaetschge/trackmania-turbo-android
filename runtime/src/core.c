@@ -474,6 +474,8 @@ void tm_machine_unlock(void) {
     pthread_mutex_unlock(&g_mach_mu);
 }
 
+int tm_machine_held(void) { return t_holds; }
+
 int tm_machine_yield(void) {
     /* Only hand over when another thread is actually waiting. */
     if (!t_holds || !g_mach_head) return 0;

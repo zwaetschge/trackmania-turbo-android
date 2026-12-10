@@ -30,6 +30,31 @@ extern "C" {
     fn tm_jit_try_host(va: u32, expected_ret: u32, next_va: *mut u32) -> i32;
     fn tm_jit_is_eh_va(va: u32) -> i32;
     fn tm_jit_fatal_unresolved(va: u32, from: u32) -> !;
+    fn tm_machine_held() -> i32;
+    fn tm_machine_unlock();
+    fn tm_machine_lock();
+}
+
+/// Releases the cooperative guest machine lock while Cranelift compiles and persists a
+/// function so high-priority threads (like AudioPortHighFreq) keep running during cold JIT.
+struct MachineLockRelease {
+    held: bool,
+}
+impl MachineLockRelease {
+    fn acquire() -> Self {
+        let held = unsafe { tm_machine_held() != 0 };
+        if held {
+            unsafe { tm_machine_unlock(); }
+        }
+        Self { held }
+    }
+}
+impl Drop for MachineLockRelease {
+    fn drop(&mut self) {
+        if self.held {
+            unsafe { tm_machine_lock(); }
+        }
+    }
 }
 
 struct JitEngine {
@@ -80,45 +105,60 @@ impl JitEngine {
             return Some(f);
         }
 
-        let _guard = self.compile_lock.lock().unwrap();
+        // Release the global machine lock BEFORE taking compile_lock so audio and other
+        // guest threads keep running during Cranelift codegen and disk cache writes.
+        // CRITICAL: re-acquire tm_machine_lock() BEFORE WxArena::emit(), because emit()
+        // temporarily mprotects the shared 4 KB code page RX -> RW -> RX.
+        let (patched, insn_count, reloc_count) = {
+            let _ml_release = MachineLockRelease::acquire();
+            let _guard = self.compile_lock.lock().unwrap();
+            if let Some(f) = table.get(target) {
+                return Some(f);
+            }
+
+            let imgs = self.images.read().unwrap();
+            let pe = imgs.iter().find(|p| p.contains_code(target))?;
+
+            let eh_set = self.eh_vas.read().unwrap();
+            let decoded = match decoder::decode_function(pe, target, |va| eh_set.contains(&va)) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("tm_jit decode_err target=0x{target:08x} err={e}");
+                    return None;
+                }
+            };
+            drop(eh_set);
+            drop(imgs);
+
+            let hook_set = self.hook_vas.read().unwrap();
+            let compiled = match lower::compile_function(&decoded, &hook_set) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("tm_jit compile_err target=0x{target:08x} err={e}");
+                    return None;
+                }
+            };
+            drop(hook_set);
+
+            if let Ok(cache_guard) = self.cache.read() {
+                if let Some(ref dc) = *cache_guard {
+                    let flags = if eh_body { FLAG_EH_BODY } else { 0 };
+                    dc.append(target, flags, &compiled);
+                }
+            }
+
+            let insn_count = decoded.instructions.len();
+            let reloc_count = compiled.relocs.len();
+            let mut patched = compiled.bytes;
+            if let Err(e) = lower::patch_relocs(&mut patched, &compiled.relocs) {
+                eprintln!("tm_jit reloc_err target=0x{target:08x} err={e}");
+                return None;
+            }
+            (patched, insn_count, reloc_count)
+        }; // drops compile_lock first, then re-acquires tm_machine_lock()
+
         if let Some(f) = table.get(target) {
             return Some(f);
-        }
-
-        let imgs = self.images.read().unwrap();
-        let pe = imgs.iter().find(|p| p.contains_code(target))?;
-
-        let eh_set = self.eh_vas.read().unwrap();
-        let decoded = match decoder::decode_function(pe, target, |va| eh_set.contains(&va)) {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("tm_jit decode_err target=0x{target:08x} err={e}");
-                return None;
-            }
-        };
-        drop(eh_set);
-
-        let hook_set = self.hook_vas.read().unwrap();
-        let compiled = match lower::compile_function(&decoded, &hook_set) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("tm_jit compile_err target=0x{target:08x} err={e}");
-                return None;
-            }
-        };
-        drop(hook_set);
-
-        if let Ok(cache_guard) = self.cache.read() {
-            if let Some(ref dc) = *cache_guard {
-                let flags = if eh_body { FLAG_EH_BODY } else { 0 };
-                dc.append(target, flags, &compiled);
-            }
-        }
-
-        let mut patched = compiled.bytes;
-        if let Err(e) = lower::patch_relocs(&mut patched, &compiled.relocs) {
-            eprintln!("tm_jit reloc_err target=0x{target:08x} err={e}");
-            return None;
         }
 
         let ptr = match self.arena.emit(&patched) {
@@ -134,10 +174,8 @@ impl JitEngine {
         let n = self.compiled_count.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= 16 || (n & (n - 1)) == 0 {
             eprintln!(
-                "tm_jit compiled count={n} target=0x{target:08x} insns={} bytes={} relocs={}",
-                decoded.instructions.len(),
-                patched.len(),
-                compiled.relocs.len()
+                "tm_jit compiled count={n} target=0x{target:08x} insns={insn_count} bytes={} relocs={reloc_count}",
+                patched.len()
             );
         }
         Some(func)
@@ -197,8 +235,16 @@ impl JitEngine {
 
 static ENGINE: OnceLock<JitEngine> = OnceLock::new();
 
+#[inline(always)]
 fn engine() -> &'static JitEngine {
+    if let Some(e) = ENGINE.get() {
+        return e;
+    }
     ENGINE.get_or_init(JitEngine::new)
+}
+
+pub(crate) fn main_table_slots_addr() -> u64 {
+    engine().main_table.slots_ptr() as u64
 }
 
 /// Initialize the Lazy JIT engine with the main PE32 image (`TrackmaniaTurbo.exe`),
