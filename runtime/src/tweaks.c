@@ -56,6 +56,7 @@ static void hook_ml_sin(void) {
 
 /* Called once the image is mapped. */
 void tm_tweaks_register(void) {
+    if (g_image.entry != 0x00EEE7D0u) return;
     const char *e = getenv("TM_HUD_CALM");
     if (e && *e == '0') { TM_INFO("tweak: HUD flashes as in the original (TM_HUD_CALM=0)"); return; }
 #ifndef TM_LAZY_JIT

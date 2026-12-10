@@ -485,6 +485,7 @@ static void hook_server_msg(void) {
 
 /* Called once the image is mapped. */
 void tm_lan_register(void) {
+    if (g_image.entry != 0x00EEE7D0u) return;
     const char *mode = getenv("TM_LAN");
     if (!mode || !*mode) return;
     if (g_join_env()) {

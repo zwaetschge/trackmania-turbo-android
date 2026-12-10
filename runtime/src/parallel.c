@@ -28,12 +28,11 @@ static int enabled(void) {
     return g_enabled;
 }
 
-/* vp8_decode (the decoder's vpx_codec_iface "decode" entry, reached through the
- * interface table, i.e. by an indirect call that overrides can intercept). */
-#define VA_VP8_DECODE 0x0139BE60u
+/* vp8_decode (the decoder's vpx_codec_iface "decode" entry, resolved dynamically in video.c). */
+static uint32_t g_vp8_decode_va;
 #ifdef TM_LAZY_JIT
 static uint32_t g_am_process_va;
-static void call_vp8_decode_jit(void) { tm_jit_call_original(VA_VP8_DECODE); }
+static void call_vp8_decode_jit(void) { tm_jit_call_original(g_vp8_decode_va); }
 static void free_vp8_decode(void) { tm_free_region(call_vp8_decode_jit); }
 static void call_am_process_jit(void) { tm_jit_call_original(g_am_process_va); }
 static void free_am_process(void) { tm_free_region(call_am_process_jit); }
@@ -49,11 +48,13 @@ static void free_am_process(void) { tm_free_region(g_am_process); }
 void tm_parallel_register(void) {
     if (!enabled()) { TM_INFO("parallel regions disabled (TM_PARALLEL=0)"); return; }
     if (tm_video_native()) return;                /* video.c replaced the decoder altogether */
+    g_vp8_decode_va = tm_video_vp8_decode_va();
+    if (!g_vp8_decode_va) return;
 #ifdef TM_LAZY_JIT
-    tm_add_override(VA_VP8_DECODE, free_vp8_decode);
+    tm_add_override(g_vp8_decode_va, free_vp8_decode);
 #else
-    g_vp8_decode = recomp_lookup(VA_VP8_DECODE);
-    if (g_vp8_decode) tm_add_override(VA_VP8_DECODE, free_vp8_decode);
+    g_vp8_decode = recomp_lookup(g_vp8_decode_va);
+    if (g_vp8_decode) tm_add_override(g_vp8_decode_va, free_vp8_decode);
 #endif
 }
 

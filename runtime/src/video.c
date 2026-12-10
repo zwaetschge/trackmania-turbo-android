@@ -32,10 +32,82 @@
 #include "vpx/vpx_decoder.h"
 #include "vpx/vp8dx.h"
 
-/* The VP8 decoder interface of the exe (table at 0x019C2060, "WebM Project VP8 Decoder v1.4.0"). */
-#define VA_VP8_DESTROY   0x0139BB20u
-#define VA_VP8_DECODE    0x0139BE60u
-#define VA_VP8_GET_FRAME 0x0139C280u
+/* Default VP8 decoder interface VAs for the pinned 2016-11-07 build
+ * (table at 0x019C2060, "WebM Project VP8 Decoder v1.4.0"). Other EXE builds
+ * are resolved dynamically at runtime by scanning the mapped image for the
+ * vpx_codec_iface_t struct whose first field points to that string. */
+#define VA_VP8_DESTROY_DEFAULT   0x0139BB20u
+#define VA_VP8_DECODE_DEFAULT    0x0139BE60u
+#define VA_VP8_GET_FRAME_DEFAULT 0x0139C280u
+#define TM_PINNED_ENTRY_VA       0x00EEE7D0u
+
+static uint32_t g_va_vp8_destroy;
+static uint32_t g_va_vp8_decode;
+static uint32_t g_va_vp8_get_frame;
+static uint32_t g_va_vp8_iface;
+
+static int is_code_va(uint32_t va) {
+    return va >= g_image.image_base + 0x1000u && va < g_image.image_base + g_image.size_of_image;
+}
+
+static int find_vp8_iface(uint32_t *out_iface, uint32_t *out_destroy, uint32_t *out_decode, uint32_t *out_get_frame) {
+    static const char needle[] = "WebM Project VP8 Decoder";
+    const size_t nlen = sizeof(needle) - 1;
+    if (!g_image.image_base || g_image.size_of_image < 0x4000u) return 0;
+    const uint8_t *img = (const uint8_t *)G2H(g_image.image_base);
+    uint32_t sz = g_image.size_of_image;
+    /* Step 1: locate all occurrences of the libvpx iface name string in the mapped PE image. */
+    for (uint32_t off = 0x1000u; off + nlen < sz; off++) {
+        if (img[off] != 'W' || memcmp(img + off, needle, nlen) != 0) continue;
+        uint32_t str_va = g_image.image_base + off;
+        /* Step 2: find aligned 32-bit pointer to str_va inside vpx_codec_iface_t:
+         * +0x00 name, +0x04 abi_version (1..16), +0x0C init, +0x10 destroy,
+         * +0x18 peek_si, +0x1C get_si, +0x20 decode, +0x24 get_frame */
+        for (uint32_t t = 0x1000u; t + 0x28u <= sz; t += 4u) {
+            uint32_t p0; memcpy(&p0, img + t, 4);
+            if (p0 != str_va) continue;
+            uint32_t abi, init_fn, destroy_fn, peek_fn, get_si_fn, dec_fn, get_fr_fn;
+            memcpy(&abi,        img + t + 0x04u, 4);
+            memcpy(&init_fn,    img + t + 0x0Cu, 4);
+            memcpy(&destroy_fn, img + t + 0x10u, 4);
+            memcpy(&peek_fn,    img + t + 0x18u, 4);
+            memcpy(&get_si_fn,  img + t + 0x1Cu, 4);
+            memcpy(&dec_fn,     img + t + 0x20u, 4);
+            memcpy(&get_fr_fn,  img + t + 0x24u, 4);
+            if (abi >= 1u && abi <= 16u &&
+                is_code_va(init_fn) && is_code_va(destroy_fn) &&
+                is_code_va(peek_fn) && is_code_va(get_si_fn) &&
+                is_code_va(dec_fn)  && is_code_va(get_fr_fn)) {
+                *out_iface = g_image.image_base + t;
+                *out_destroy = destroy_fn;
+                *out_decode = dec_fn;
+                *out_get_frame = get_fr_fn;
+                return 1;
+            }
+        }
+    }
+    if (g_image.entry == TM_PINNED_ENTRY_VA) {
+        *out_iface = 0x019C2060u;
+        *out_destroy = VA_VP8_DESTROY_DEFAULT;
+        *out_decode = VA_VP8_DECODE_DEFAULT;
+        *out_get_frame = VA_VP8_GET_FRAME_DEFAULT;
+        return 1;
+    }
+    return 0;
+}
+
+uint32_t tm_video_vp8_decode_va(void) {
+    if (!g_va_vp8_decode) {
+        uint32_t iface = 0, d = 0, dec = 0, gf = 0;
+        if (find_vp8_iface(&iface, &d, &dec, &gf)) {
+            g_va_vp8_iface = iface;
+            g_va_vp8_destroy = d;
+            g_va_vp8_decode = dec;
+            g_va_vp8_get_frame = gf;
+        }
+    }
+    return g_va_vp8_decode;
+}
 /* Fields of the guest decoder object that other guest code reads. */
 #define CTX_SI_W      0xD8u     /* vpx_codec_stream_info_t at 0xD4: sz, w, h, is_kf */
 #define CTX_SI_H      0xDCu
@@ -235,7 +307,7 @@ static void hook_vp8_destroy(void) {
         free(d);
     }
 #ifdef TM_LAZY_JIT
-    tm_jit_call_original(VA_VP8_DESTROY);
+    tm_jit_call_original(g_va_vp8_destroy);
 #else
     g_orig_destroy();                            /* the game's own: frees the guest object, returns to the caller */
 #endif
@@ -254,20 +326,28 @@ int tm_video_native(void) {
 /* Called once the image is mapped, before tm_parallel_register. */
 void tm_video_register(void) {
     if (!tm_video_native()) { TM_INFO("video: the game's own VP8 decoder (TM_VIDEO_NATIVE=0)"); return; }
+    if (!find_vp8_iface(&g_va_vp8_iface, &g_va_vp8_destroy, &g_va_vp8_decode, &g_va_vp8_get_frame)) {
+        TM_WARN("video: VP8 interface table not found in image (entry %08X), keeping the game's decoder", g_image.entry);
+        g_native = 0;
+        return;
+    }
 #ifndef TM_LAZY_JIT
-    g_orig_destroy = recomp_lookup(VA_VP8_DESTROY);
-    if (!g_orig_destroy || !recomp_lookup(VA_VP8_DECODE) || !recomp_lookup(VA_VP8_GET_FRAME)) {
+    g_orig_destroy = recomp_lookup(g_va_vp8_destroy);
+    if (!g_orig_destroy || !recomp_lookup(g_va_vp8_decode) || !recomp_lookup(g_va_vp8_get_frame)) {
         TM_WARN("video: VP8 interface functions not found, keeping the game's decoder");
         g_native = 0; return;
     }
 #endif
-    tm_add_override(VA_VP8_DECODE, hook_vp8_decode);
-    tm_add_override(VA_VP8_GET_FRAME, hook_vp8_get_frame);
-    tm_add_override(VA_VP8_DESTROY, hook_vp8_destroy);
-    TM_INFO("video: native VP8 decoder (%s), %d thread(s) per stream", vpx_codec_iface_name(vpx_codec_vp8_dx()), g_threads);
+    tm_add_override(g_va_vp8_decode, hook_vp8_decode);
+    tm_add_override(g_va_vp8_get_frame, hook_vp8_get_frame);
+    tm_add_override(g_va_vp8_destroy, hook_vp8_destroy);
+    TM_INFO("video: native VP8 decoder (%s), %d thread(s) per stream (iface=%08X decode=%08X get_frame=%08X destroy=%08X)",
+            vpx_codec_iface_name(vpx_codec_vp8_dx()), g_threads,
+            g_va_vp8_iface, g_va_vp8_decode, g_va_vp8_get_frame, g_va_vp8_destroy);
 }
 
 #else  /* no native libvpx in this build */
 int tm_video_native(void) { return 0; }
+uint32_t tm_video_vp8_decode_va(void) { return 0; }
 void tm_video_register(void) {}
 #endif

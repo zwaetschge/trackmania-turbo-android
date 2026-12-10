@@ -58,6 +58,7 @@ void     tm_tweaks_register(void);                 /* tweaks.c */
 void     tm_tracks_import(void);                   /* tracks.c: <user>/ImportTracks -> the game's track folder */
 void     tm_video_register(void);                  /* video.c: native VP8 decoding */
 int      tm_video_native(void);
+uint32_t tm_video_vp8_decode_va(void);
 void     tm_parallel_register(void);
 recomp_func_t tm_parallel_wrap_export(const char *dll, const char *name, recomp_func_t fn);
 void     tm_cpu_bind(void);                        /* give this host thread a guest state object */

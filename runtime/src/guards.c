@@ -51,6 +51,7 @@ static void guard_member_nod(void) {
 }
 
 void tm_guards_register(void) {
+    if (g_image.entry != 0x00EEE7D0u) return;
 #ifdef TM_LAZY_JIT
     tm_add_override(VA_MEMBER_NOD_ACCESS, guard_member_nod);
 #else
