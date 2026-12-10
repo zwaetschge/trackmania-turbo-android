@@ -24,16 +24,8 @@
 
 static int g_enabled = -1;
 static int enabled(void) {
-#ifdef TM_LAZY_JIT
-    /* In Lazy JIT mode, WxArena flips slabs RX <-> RW during on-demand compilation,
-     * so all JIT guest execution must stay serialized under the machine lock to avoid
-     * executing a slab while another thread mprotects it RW. Native libvpx (video.c)
-     * still runs multi-threaded in C without touching JIT code. */
-    return 0;
-#else
     if (g_enabled < 0) { const char *e = getenv("TM_PARALLEL"); g_enabled = !(e && *e == '0'); }
     return g_enabled;
-#endif
 }
 
 /* vp8_decode (the decoder's vpx_codec_iface "decode" entry, reached through the

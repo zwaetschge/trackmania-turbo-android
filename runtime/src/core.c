@@ -328,11 +328,20 @@ recomp_func_t recomp_resolve(uint32_t va) {
 /* Run a lifted function outside the machine lock: self-contained computation
  * that the original program runs on another core (parallel.c lists them and
  * says why that is sound). Nested use and callers that do not hold the lock
- * simply call through. */
+ * simply call through. In Lazy JIT mode, g_free_rw coordinates with WxArena::emit()
+ * so mprotect(RW) never touches a page that a parallel free-region thread can execute. */
+static pthread_rwlock_t g_free_rw = PTHREAD_RWLOCK_INITIALIZER;
+static volatile uint32_t g_free_region_calls;
+uint32_t tm_free_region_take_calls(void) { return __atomic_exchange_n(&g_free_region_calls, 0u, __ATOMIC_RELAXED); }
+int tm_jit_emit_try_wrlock(void) { return pthread_rwlock_trywrlock(&g_free_rw) == 0 ? 1 : 0; }
+void tm_jit_emit_wrunlock(void) { pthread_rwlock_unlock(&g_free_rw); }
 void tm_free_region(recomp_func_t fn) {
     if (!t_holds) { fn(); return; }
+    __atomic_fetch_add(&g_free_region_calls, 1u, __ATOMIC_RELAXED);
+    pthread_rwlock_rdlock(&g_free_rw);
     tm_machine_unlock();
     fn();
+    pthread_rwlock_unlock(&g_free_rw);
     tm_machine_lock();
 }
 

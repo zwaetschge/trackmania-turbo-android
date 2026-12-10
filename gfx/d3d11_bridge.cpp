@@ -798,9 +798,14 @@ static void dev_CreateInputLayout(void) {
 }
 #define CREATE_SHADER(fn, METH, OUTT, CLS) static void fn(void) { \
     auto* d = N<ID3D11Device>(ARG(0)); OUTT* out = nullptr; \
-    HRESULT hr = created(#METH, d->METH(G2H(ARG(1)), ARG(2), N<ID3D11ClassLinkage>(ARG(3)), ARG(4) ? &out : nullptr), 0, 0); \
-    if (SUCCEEDED(hr) && out) { std::lock_guard<std::mutex> l(g_reg_mu); const uint8_t* bc = (const uint8_t*)G2H(ARG(1)); g_shader_code[(void*)out].assign(bc, bc + ARG(2)); } \
-    if (ARG(4)) wr32(ARG(4), SUCCEEDED(hr) ? wrap(out, CLS) : 0); RET((uint32_t)hr, 5); }
+    const void* bc_ptr = G2H(ARG(1)); uint32_t bc_sz = ARG(2); \
+    auto* cl = N<ID3D11ClassLinkage>(ARG(3)); uint32_t out_arg = ARG(4); \
+    tm_machine_unlock(); \
+    HRESULT hr = d->METH(bc_ptr, bc_sz, cl, out_arg ? &out : nullptr); \
+    tm_machine_lock(); \
+    hr = created(#METH, hr, 0, 0); \
+    if (SUCCEEDED(hr) && out) { std::lock_guard<std::mutex> l(g_reg_mu); const uint8_t* bc = (const uint8_t*)bc_ptr; g_shader_code[(void*)out].assign(bc, bc + bc_sz); } \
+    if (out_arg) wr32(out_arg, SUCCEEDED(hr) ? wrap(out, CLS) : 0); RET((uint32_t)hr, 5); }
 CREATE_SHADER(dev_CreateVertexShader, CreateVertexShader, ID3D11VertexShader, C_VS)
 CREATE_SHADER(dev_CreatePixelShader, CreatePixelShader, ID3D11PixelShader, C_PS)
 CREATE_SHADER(dev_CreateComputeShader, CreateComputeShader, ID3D11ComputeShader, C_CS)
@@ -903,7 +908,7 @@ CTX_SET_SHADER(ctx_GSSetShader, GSSetShader, ID3D11GeometryShader)
 CTX_SET_SHADER(ctx_HSSetShader, HSSetShader, ID3D11HullShader)
 CTX_SET_SHADER(ctx_DSSetShader, DSSetShader, ID3D11DomainShader)
 CTX_SET_SHADER(ctx_CSSetShader, CSSetShader, ID3D11ComputeShader)
-static inline void draw_audio_yield(void) { static uint32_t c; if ((++c & 63u) == 0) tm_machine_yield(); }
+static inline void draw_audio_yield(void) { static uint32_t c; if ((++c & 15u) == 0) tm_machine_yield(); }
 static void ctx_DrawIndexed(void) { if (g_sprite_log) sprite_probe(N<ID3D11DeviceContext>(ARG(0)), ARG(1)); CAP_DRAW("DrawIndexed"); lazy_pre_draw(LAZY_INDEXED, ARG(1), ARG(2), (INT)ARG(3), 1, 0); N<ID3D11DeviceContext>(ARG(0))->DrawIndexed(ARG(1), ARG(2), (INT)ARG(3)); draw_audio_yield(); RET(0, 4); }
 static void ctx_Draw(void) { CAP_DRAW("Draw"); lazy_pre_draw(LAZY_DRAW, ARG(1), ARG(2), 0, 1, 0); N<ID3D11DeviceContext>(ARG(0))->Draw(ARG(1), ARG(2)); draw_audio_yield(); RET(0, 3); }
 static void ctx_DrawIndexedInstanced(void) { CAP_DRAW("DrawIndexedInstanced"); lazy_pre_draw(LAZY_INDEXED, ARG(1), ARG(3), (INT)ARG(4), ARG(2), ARG(5)); N<ID3D11DeviceContext>(ARG(0))->DrawIndexedInstanced(ARG(1), ARG(2), ARG(3), (INT)ARG(4), ARG(5)); draw_audio_yield(); RET(0, 6); }
@@ -1158,8 +1163,10 @@ static void ctx_Map(void) {
         }
     }
     uint64_t t_map0 = native_type == D3D11_MAP_WRITE_DISCARD || native_type == D3D11_MAP_WRITE_NO_OVERWRITE ? 0 : tm_now_ns();
-    HRESULT hr = c->Map(r, ARG(2), native_type, ARG(4), ARG(5) ? &m : nullptr);
-    if (t_map0) g_map_block_ns += tm_now_ns() - t_map0;
+    uint32_t sub = ARG(2), map_flags = ARG(4), has_out = ARG(5);
+    if (t_map0) tm_machine_unlock();
+    HRESULT hr = c->Map(r, sub, native_type, map_flags, has_out ? &m : nullptr);
+    if (t_map0) { tm_machine_lock(); g_map_block_ns += tm_now_ns() - t_map0; }
     {   // diagnostics (TM_MAP_LOG=1): maps that are not the usual DISCARD / NO_OVERWRITE, and every failure
         static int map_log = -1; static uint32_t logged;
         if (map_log < 0) { const char* e = getenv("TM_MAP_LOG"); map_log = e && *e ? atoi(e) : 0; }
@@ -1314,7 +1321,7 @@ static void ctx_GetData(void) {
     }
     RET((uint32_t)hr, 5);
 }
-static void ctx_Flush(void) { N<ID3D11DeviceContext>(ARG(0))->Flush(); RET(0, 1); }
+static void ctx_Flush(void) { auto* c = N<ID3D11DeviceContext>(ARG(0)); tm_machine_unlock(); c->Flush(); tm_machine_lock(); RET(0, 1); }
 static void ctx_ClearState(void) { for (auto& sl : g_ia_vb) sl = IASlot(); g_ia_ib = g_ia_ib_fmt = g_ia_ib_off = g_ia_layout = 0; N<ID3D11DeviceContext>(ARG(0))->ClearState(); RET(0, 1); }
 static void ctx_GetType(void) { RET(N<ID3D11DeviceContext>(ARG(0))->GetType(), 1); }
 static void ctx_GetContextFlags(void) { RET(N<ID3D11DeviceContext>(ARG(0))->GetContextFlags(), 1); }
@@ -1551,6 +1558,8 @@ static void cpu_frame(uint64_t, int) {}
 static uint64_t g_ft_sum_ns, g_ft_present_ns; static uint32_t g_ft_n; static uint32_t g_ft_hist[64];   /* 0.5 ms buckets */
 static uint64_t g_hb_t0, g_hb_work_ns, g_hb_pres_ns; static uint32_t g_hb_frames;
 extern "C" uint32_t __attribute__((weak)) tm_openal_take_queue_count(void);
+extern "C" uint32_t __attribute__((weak)) tm_openal_take_underrun_count(void);
+extern "C" uint32_t __attribute__((weak)) tm_free_region_take_calls(void);
 static void ft_add(uint64_t work_ns, uint64_t present_ns) {
     g_ft_sum_ns += work_ns; g_ft_present_ns += present_ns; g_ft_n++;
     uint32_t b = (uint32_t)(work_ns / 500000ull); if (b > 63) b = 63; g_ft_hist[b]++;
@@ -1560,10 +1569,12 @@ static void ft_add(uint64_t work_ns, uint64_t present_ns) {
     if (now - g_hb_t0 >= 10000000000ull && g_hb_frames > 0) {
         double sec = (double)(now - g_hb_t0) / 1e9;
         uint32_t alq = tm_openal_take_queue_count ? tm_openal_take_queue_count() : 0;
-        TM_INFO("perf: %.1f fps (%u frames/%.1fs, work %.1f ms, present %.1f ms, al_queue %u)",
+        uint32_t alur = tm_openal_take_underrun_count ? tm_openal_take_underrun_count() : 0;
+        uint32_t ampar = tm_free_region_take_calls ? tm_free_region_take_calls() : 0;
+        TM_INFO("perf: %.1f fps (%u frames/%.1fs, work %.1f ms, present %.1f ms, al_queue %u, al_ur %u, am_par %u)",
                 g_hb_frames / sec, g_hb_frames, sec,
                 g_hb_work_ns / (double)g_hb_frames / 1e6,
-                g_hb_pres_ns / (double)g_hb_frames / 1e6, alq);
+                g_hb_pres_ns / (double)g_hb_frames / 1e6, alq, alur, ampar);
         g_hb_t0 = now; g_hb_work_ns = g_hb_pres_ns = 0; g_hb_frames = 0;
     }
 }
