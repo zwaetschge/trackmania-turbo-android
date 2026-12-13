@@ -9,8 +9,8 @@ android {
         applicationId = "ch.plum.tmturbo.recomp"
         minSdk = 29
         targetSdk = 35
-        versionCode = 27
-        versionName = "0.15.8"
+        versionCode = 28
+        versionName = "0.15.9"
         buildConfigField("boolean", "LAZY_JIT", lazyJit.toString())
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -21,8 +21,7 @@ android {
     // NDK from the user's own TrackmaniaTurbo.exe; see port/RECOMP_STATUS.md.
     packaging {
         jniLibs {
-            useLegacyPackaging = true
-            keepDebugSymbols += "**/libvulkan_turnip.so"
+            useLegacyPackaging = false
         }
     }
     buildTypes {

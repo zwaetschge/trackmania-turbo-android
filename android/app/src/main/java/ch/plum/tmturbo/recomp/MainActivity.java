@@ -199,7 +199,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         frame.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         prefs = getSharedPreferences("launcher", MODE_PRIVATE);
-        driverManager = new VulkanDriverManager(this);
+        driverManager = new VulkanDriverManager(this, prefs);
+        applySurfaceResolution();
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             pm.addThermalStatusListener(getMainExecutor(), this::onThermal);
@@ -220,6 +221,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             @Override public void lanEditName() { editPlayerName(() -> { launcher.refreshPage(); refreshLauncher(); }); }
             @Override public String lanAddress() { return Lan.localIp(); }
             @Override public void languageChanged() { launcher.relabel(); refreshLauncher(); touchPad.relabel(); }
+            @Override public void graphicsResolutionChanged() { applySurfaceResolution(); }
+            @Override public void driverModeChanged() { VulkanDriverManager.clearBootPendingMarker(userDir()); }
             @Override public long jitCacheBytes() {
                 File d = new File(userDir(), "jit-cache");
                 return d.isDirectory() ? dirSize(d) : 0;
@@ -230,6 +233,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 File[] fs = d.listFiles();
                 if (fs != null) for (File f : fs) f.delete();
             }
+            @Override public String ddTurnipVersion() {
+                VulkanDriverManager.DriverInfo info = driverManager != null ? driverManager.getDdTurnip() : null;
+                return info != null ? info.version : "";
+            }
+            @Override public void downloadDdTurnip() { startDdTurnipDownload(); }
             @Override public String customDriverName() {
                 VulkanDriverManager.DriverInfo info = driverManager != null ? driverManager.getInstalled() : null;
                 return info != null ? info.name : "";
@@ -240,6 +248,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 if ("custom".equals(prefs.getString("driver", "auto"))) {
                     prefs.edit().putString("driver", "auto").apply();
                 }
+                VulkanDriverManager.clearBootPendingMarker(userDir());
                 launcher.setStatusNotice(S.t(R.string.driver_removed));
             }
             @Override public void copyLog() {
@@ -398,11 +407,70 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         immersive();
         if (started && surfaceReady) nativePause(false);
     }
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        if (isFinishing() && started) {
+            android.os.Process.killProcess(android.os.Process.myPid());
+        }
+    }
+
+    /** Applies the Launcher's internal resolution (aspect-preserving) to the game SurfaceView. */
+    void applySurfaceResolution() {
+        if (gameView == null || prefs == null) return;
+        int targetW = 0;
+        try { targetW = Integer.parseInt(prefs.getString(SystemConfigGbx.PREF_RES, "0")); } catch (Exception ignored) { }
+        if (targetW <= 0) {
+            gameView.getHolder().setSizeFromLayout();
+            return;
+        }
+        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+        int natW = Math.max(dm.widthPixels, dm.heightPixels);
+        int natH = Math.min(dm.widthPixels, dm.heightPixels);
+        if (natW <= 0 || natH <= 0) { natW = 1920; natH = 1080; }
+        int sw = Math.min(targetW, natW);
+        int sh = Math.round((float) sw * (float) natH / (float) natW);
+        sw = Math.max(320, sw & ~1);
+        sh = Math.max(180, sh & ~1);
+        Log.i(TAG, "applySurfaceResolution targetW=" + targetW + " -> " + sw + "x" + sh + " (native " + natW + "x" + natH + ")");
+        gameView.getHolder().setFixedSize(sw, sh);
+    }
+
+    private volatile boolean ddDownloading;
+    void startDdTurnipDownload() {
+        if (ddDownloading || driverManager == null) return;
+        ddDownloading = true;
+        launcher.setDriverDownloadProgress(S.t(R.string.driver_dd_downloading), 0);
+        new Thread(() -> {
+            VulkanDriverManager.ImportResult r = driverManager.downloadLatestDroidDeckTurnip(
+                    userDir(), (msg, pct) -> ui.post(() -> launcher.setDriverDownloadProgress(msg, pct)));
+            ddDownloading = false;
+            ui.post(() -> launcher.setDriverDownloadFinished(r.ok, r.message));
+        }, "dd-turnip-dl").start();
+    }
 
     // ---- game files ------------------------------------------------------------
     File gameDir() {
         String name = getIntent().getStringExtra("game_dir");      // development: another game data folder
-        return new File(getExternalFilesDir(null), name != null && name.matches("[A-Za-z0-9_-]+") ? name : "TrackmaniaTurbo");
+        String folder = name != null && name.matches("[A-Za-z0-9_-]+") ? name : "TrackmaniaTurbo";
+        File[] roots = getExternalFilesDirs(null);
+        if (roots != null) {
+            for (File r : roots) {
+                if (r == null) continue;
+                File cand = new File(r, folder);
+                if (GameImporter.installed(cand)) return cand;
+            }
+            File best = null;
+            long bestFree = -1;
+            for (File r : roots) {
+                if (r == null) continue;
+                File cand = new File(r, folder);
+                long free = GameImporter.freeBytes(cand);
+                if (free > bestFree) { bestFree = free; best = cand; }
+            }
+            if (best != null) return best;
+        }
+        return new File(getExternalFilesDir(null), folder);
     }
     /** Game profile/config/log directory; the "user" extra selects another one (e.g. to start from a clean profile). */
     File userDir() {
@@ -413,8 +481,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     void refreshLauncher() {
         File g = gameDir();
+        String fallbackDrv = VulkanDriverManager.consumeBootFallbackNotice(userDir());
         if (!gameReady()) {
             launcher.setReady(false, S.t(R.string.need_game));
+            if (fallbackDrv != null) launcher.setStatusNotice(S.f(R.string.driver_crash_fallback, fallbackDrv));
             return;
         }
         launcher.setReady(true, S.t(R.string.checking));
@@ -425,6 +495,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 boolean ok = BuildConfig.LAZY_JIT || marker || GameImporter.EXE_SHA256.equals(GameImporter.sha256(new File(g, "TrackmaniaTurbo.exe")));
                 d = ok ? S.f(R.string.ready_detail, dirSize(g) / 1e9, Launcher.playerName(prefs), communityTracks())
                        : S.t(R.string.exe_wrong);
+                if (ok && fallbackDrv != null) d = S.f(R.string.driver_crash_fallback, fallbackDrv) + "\n" + d;
                 final boolean fok = ok; final String fd = d;
                 ui.post(() -> launcher.setReady(fok, fd));
             } catch (Exception e) {
@@ -497,7 +568,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             Uri drvUri = data.getData();
             launcher.setStatusNotice(S.t(R.string.driver_importing));
             new Thread(() -> {
-                VulkanDriverManager.ImportResult r = driverManager.importUri(drvUri);
+                VulkanDriverManager.ImportResult r = driverManager.importUri(drvUri, userDir());
                 ui.post(() -> {
                     if (r.ok && r.info != null) {
                         prefs.edit().putString("driver", "custom").apply();
@@ -626,6 +697,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         if (!envs.contains(";TM_VK_DRIVER=")) {
             String drvMode = Launcher.get(prefs, "driver");
             VulkanDriverManager.DriverInfo customDrv = driverManager != null ? driverManager.getInstalled() : null;
+            VulkanDriverManager.DriverInfo ddDrv = driverManager != null ? driverManager.getDdTurnip() : null;
+            if (ddDrv != null) {
+                nativeSetEnv("TM_VK_DD_DIR", ddDrv.dir.getAbsolutePath());
+                nativeSetEnv("TM_VK_DD_LIB", ddDrv.libraryName);
+                nativeSetEnv("TM_VK_DD_NAME", ddDrv.name);
+                nativeSetEnv("TM_VK_DD_DESC", ddDrv.description);
+            } else {
+                nativeSetEnv("TM_VK_DD_DIR", "");
+                nativeSetEnv("TM_VK_DD_LIB", "");
+                nativeSetEnv("TM_VK_DD_NAME", "");
+                nativeSetEnv("TM_VK_DD_DESC", "");
+            }
             if ("custom".equals(drvMode) && customDrv != null) {
                 nativeSetEnv("TM_VK_DRIVER", "custom");
                 nativeSetEnv("TM_VK_DRIVER_DIR", customDrv.dir.getAbsolutePath());
@@ -638,13 +721,24 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
                 nativeSetEnv("TM_VK_DRIVER_NAME", "");
             }
         }
+        File user = userDir();
+        user.mkdirs();
+        try {
+            SystemConfigGbx.Config gfxCfg = SystemConfigGbx.fromPrefs(prefs);
+            String gfxMsg = SystemConfigGbx.apply(user, prefs);
+            Log.i(TAG, "graphics config: " + gfxMsg);
+            if (!"auto".equals(gfxCfg.preset) && !envs.contains(";TM_SYNC_INTERVAL=")) {
+                nativeSetEnv("TM_SYNC_INTERVAL", String.valueOf(gfxCfg.vsync));
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "graphics config apply failed", e);
+        }
         requestRefreshRate(surfaceHolderSurface());
         if (thermalCapFps > 0) nativeSetMaxFps(thermalCapFps);
         if (!envs.contains(";TM_HUD_CALM=")) nativeSetEnv("TM_HUD_CALM", Launcher.get(prefs, "hudcalm"));
         String tr = Launcher.get(prefs, "tracks");
         if (tr.equals("0")) { if (!envs.contains(";TM_TRACKS_IMPORT=")) nativeSetEnv("TM_TRACKS_IMPORT", "0"); }
         else if (!tr.equals("all") && !envs.contains(";TM_TRACKS_MAX=")) nativeSetEnv("TM_TRACKS_MAX", tr);
-        File user = userDir();
         if (!envs.contains(";TM_PLAYER_NAME=")) nativeSetEnv("TM_PLAYER_NAME", Launcher.playerName(prefs));
         if (lanMode != null) {
             nativeSetEnv("TM_LAN", lanMode);
@@ -699,25 +793,35 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             vcode = pi.getLongVersionCode();
         } catch (Exception ignored) { }
         String drvMode = Launcher.get(prefs, "driver");
+        VulkanDriverManager.DriverInfo dd = driverManager != null ? driverManager.getDdTurnip() : null;
         VulkanDriverManager.DriverInfo custom = driverManager != null ? driverManager.getInstalled() : null;
+        SystemConfigGbx.Config gfxCfg = SystemConfigGbx.fromPrefs(prefs);
         hdr.append("=== Trackmania Turbo Recomp Diagnostics ===\n");
         hdr.append("App: v").append(ver).append(" (code ").append(vcode).append(", ")
                 .append(BuildConfig.LAZY_JIT ? "Lazy JIT" : "AOT").append(")\n");
         hdr.append("Device: ").append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
                 .append(" (Android ").append(android.os.Build.VERSION.RELEASE).append(" / API ")
                 .append(android.os.Build.VERSION.SDK_INT).append(")\n");
-        hdr.append("Settings: driver=").append(drvMode);
-        if (custom != null) {
-            hdr.append(" [custom='").append(custom.name).append("' path='").append(custom.libraryFile.getAbsolutePath()).append("']");
+        hdr.append("Graphics: ").append(gfxCfg.summary()).append(" fps=").append(Launcher.get(prefs, "fps")).append('\n');
+        hdr.append("Vulkan cfg: mode=").append(drvMode);
+        if (dd != null) hdr.append(" dd='").append(dd.name).append(' ').append(dd.description).append('\'');
+        if (custom != null) hdr.append(" custom='").append(custom.name).append('\'');
+        hdr.append('\n');
+        boolean addedActiveDrv = false;
+        File lastDrv = new File(userDir(), "vk_driver_last.txt");
+        if (lastDrv.isFile()) {
+            try {
+                String s = VulkanDriverManager.readUtf8(lastDrv).trim();
+                if (!s.isEmpty()) { hdr.append("Active ").append(s).append('\n'); addedActiveDrv = true; }
+            } catch (Exception ignored) { }
         }
-        hdr.append(" fps=").append(Launcher.get(prefs, "fps")).append('\n');
-        if (f.isFile()) {
+        if (!addedActiveDrv && f.isFile()) {
             try (BufferedReader br = new BufferedReader(new InputStreamReader(new java.io.FileInputStream(f), java.nio.charset.StandardCharsets.UTF_8))) {
                 for (int i = 0; i < 6; i++) {
                     String line = br.readLine();
                     if (line == null) break;
                     if (line.contains("Vulkan driver:")) {
-                        hdr.append("Startup: ").append(line).append('\n');
+                        hdr.append("Active: ").append(line).append('\n');
                     }
                 }
             } catch (Exception ignored) { }

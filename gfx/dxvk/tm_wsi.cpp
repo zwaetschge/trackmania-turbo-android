@@ -69,7 +69,14 @@ void* tm_wsi_window_handle(void) { std::lock_guard<std::mutex> l(g_mu); return g
 #ifdef __ANDROID__
 void* tm_wsi_set_window(ANativeWindow* window) {
     std::lock_guard<std::mutex> l(g_mu);
-    if (window == g_window) return g_handle;
+    if (window == g_window) {
+        if (window) {
+            g_screen_w = (uint32_t)ANativeWindow_getWidth(window);
+            g_screen_h = (uint32_t)ANativeWindow_getHeight(window);
+            g_buf_w = g_buf_h = 0;
+        }
+        return g_handle;
+    }
     if (window) { ANativeWindow_acquire(window); g_screen_w = (uint32_t)ANativeWindow_getWidth(window); g_screen_h = (uint32_t)ANativeWindow_getHeight(window); }
     if (g_window) ANativeWindow_release(g_window);
     g_window = window;
@@ -195,7 +202,7 @@ bool getCurrentDisplayMode(HMONITOR h, WsiMode* m) {
 bool getDesktopDisplayMode(HMONITOR h, WsiMode* m) { return getCurrentDisplayMode(h, m); }
 bool getDisplayMode(HMONITOR h, uint32_t i, WsiMode* m) {
     if (h != monitor() || !m) return false;
-    static constexpr uint32_t modes[][2] = {{1280, 720}, {1600, 900}, {1920, 1080}};
+    static constexpr uint32_t modes[][2] = {{960, 540}, {1280, 720}, {1600, 900}, {1920, 1080}};
     std::lock_guard<std::mutex> l(g_mu);
     uint32_t n = 0;
     for (auto& md : modes) { if (md[0] > g_screen_w || md[1] > g_screen_h) continue; if (n++ == i) { *m = {md[0], md[1], {60, 1}, 32, false}; return true; } }
@@ -211,7 +218,7 @@ void getWindowSize(HWND window, uint32_t* w, uint32_t* h) {
 void resizeWindow(HWND window, DxvkWindowState*, uint32_t w, uint32_t h) {
     std::lock_guard<std::mutex> l(g_mu);
 #ifdef __ANDROID__
-    if (g_window && window == g_handle && ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, 0) == 0) { g_buf_w = w; g_buf_h = h; }
+    if (g_window && window == g_handle && ANativeWindow_setBuffersGeometry(g_window, (int32_t)w, (int32_t)h, WINDOW_FORMAT_RGBA_8888) == 0) { g_buf_w = w; g_buf_h = h; }
 #else
     (void)window; (void)w; (void)h;
 #endif

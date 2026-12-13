@@ -1620,6 +1620,9 @@ static void stats_frame(void) {
     g_ft_sum_ns = g_ft_present_ns = 0; g_ft_n = 0; memset(g_ft_hist, 0, sizeof g_ft_hist);
     g_stats = GfxStats(); g_stat_draws = 0; g_stats_t0 = now;
 }
+#ifdef __ANDROID__
+extern "C" void tmMarkVulkanBootOk(void);
+#endif
 extern "C" uint32_t tm_gfx_present_count(void) { return g_present_count.load(std::memory_order_relaxed); }
 static void sc_Present(void) {
     IDXGISwapChain* s = N<IDXGISwapChain>(ARG(0));
@@ -1714,7 +1717,12 @@ static void sc_Present(void) {
     }
     frame_t0 = tm_now_ns();
     tm_machine_lock();
-    g_present_count.fetch_add(1, std::memory_order_relaxed);
+    uint32_t prev_presents = g_present_count.fetch_add(1, std::memory_order_relaxed);
+#ifdef __ANDROID__
+    if (prev_presents == 0) tmMarkVulkanBootOk();
+#else
+    (void)prev_presents;
+#endif
     gfx_sync_frame();
     stats_frame();
     RET((uint32_t)hr, 3);

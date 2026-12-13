@@ -68,7 +68,7 @@ static void fatal_hold(const char *why) {
     for (;;) pause();
 }
 
-void tmLoadCustomVulkanDriver(const char *tempDir);
+void tmLoadCustomVulkanDriver(const char *tempDir, const char *userDir);
 const char *tmGetVulkanDriverSummary(void);
 
 static void *boot(void *arg) {
@@ -88,7 +88,7 @@ JNIEXPORT void JNICALL Java_ch_plum_tmturbo_recomp_MainActivity_nativeStart(JNIE
     (void)c;
     jstring s[4] = { exe, game, user, temp };
     for (int i = 0; i < 4; i++) { const char *u = (*env)->GetStringUTFChars(env, s[i], NULL); snprintf(g_paths[i], 1024, "%s", u); (*env)->ReleaseStringUTFChars(env, s[i], u); }
-    tmLoadCustomVulkanDriver(g_paths[3]);
+    tmLoadCustomVulkanDriver(g_paths[3], g_paths[2]);
     /* DXVK writes its log and pipeline state cache next to the user data
      * (the process working directory is not writable on Android). */
     setenv("DXVK_LOG_PATH", g_paths[2], 1);

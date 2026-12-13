@@ -1,6 +1,7 @@
 package ch.plum.tmturbo.recomp;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -11,21 +12,21 @@ import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
+import android.net.Uri;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.util.List;
-import java.util.Locale;
 
 /**
- * The start screen: game data status and import, settings, play, LAN games. Built in code (no
- * resources), usable with touch, a mouse and the gamepad (D-pad moves the focus, A selects,
+ * The start screen: game data status and import, graphics settings, general settings,
+ * play, LAN games. Usable with touch, mouse and gamepad (D-pad moves focus, A selects,
  * B goes back).
  */
 final class Launcher {
@@ -41,8 +42,12 @@ final class Launcher {
         void lanEditName();                  // player name dialog
         String lanAddress();                 // this device's address on the Wi-Fi, or null
         void languageChanged();              // the "lang" setting changed (S already switched)
+        void graphicsResolutionChanged();    // internal SurfaceView resolution changed
+        void driverModeChanged();            // driver mode changed (clear crash-guard marker)
         long jitCacheBytes();                // total bytes in user/jit-cache (Lazy JIT only)
         void clearJitCache();                // delete persisted JIT code cache files
+        String ddTurnipVersion();            // installed on-demand DD-Turnip-Emu version, or ""
+        void downloadDdTurnip();             // 1-tap download/update Droid-Deck/Drivers DD-Turnip-Emu
         String customDriverName();           // installed custom Vulkan driver name, or ""
         void importVulkanDriver();           // SAF picker for custom Vulkan .zip / .so
         void removeVulkanDriver();           // remove custom Vulkan driver and reset to auto
@@ -59,10 +64,11 @@ final class Launcher {
     private final SharedPreferences prefs;
     private final LinearLayout panel;
     private final TextView statusTitle, statusText, subtitle, version;
+    private final ImageView plumLogo;
     private final ProgressBar bar;
-    private boolean ready, importing;
+    private boolean ready, importing, downloadingDriver;
     private String page = "main";
-    private String focusKey;              // settings page: the setting that keeps the focus
+    private String focusKey;              // settings/graphics page: the setting that keeps focus
 
     Launcher(Activity a, SharedPreferences prefs, Actions act) {
         this.a = a; this.prefs = prefs; this.act = act;
@@ -71,9 +77,9 @@ final class Launcher {
 
         LinearLayout row = new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(56), dp(40), dp(56), dp(36));
+        row.setPadding(dp(56), dp(36), dp(56), dp(32));
 
-        // left: title
+        // left: title + transparent Plum Productions logo
         LinearLayout left = new LinearLayout(a);
         left.setOrientation(LinearLayout.VERTICAL);
         left.setGravity(Gravity.CENTER_VERTICAL);
@@ -87,20 +93,40 @@ final class Launcher {
         subtitle.setPadding(dp(2), dp(10), 0, 0);
         version = text("", 13, Color.argb(160, 150, 160, 178), false);
         version.setPadding(dp(2), dp(4), 0, 0);
+
+        plumLogo = new ImageView(a);
+        plumLogo.setImageResource(R.drawable.plum_productions_logo);
+        plumLogo.setAdjustViewBounds(true);
+        plumLogo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        plumLogo.setFocusable(false);
+        plumLogo.setClickable(true);
+        plumLogo.setOnClickListener(v -> {
+            try {
+                a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/zwaetschge")));
+            } catch (Exception ignored) { }
+        });
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(200), -2);
+        logoLp.topMargin = dp(16);
+
         left.addView(t1); left.addView(t2); left.addView(subtitle); left.addView(version);
+        left.addView(plumLogo, logoLp);
         left.setPadding(0, 0, dp(28), 0);
         // the title stays on one line: on narrow screens both words shrink together
         t1.setMaxLines(1); t2.setMaxLines(1);
         t1.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
             int avail = (r - l) - t1.getPaddingLeft() - t1.getPaddingRight();
             if (avail <= 0 || r - l == or - ol) return;
-            android.graphics.Paint pt = new android.graphics.Paint(t1.getPaint());
+            Paint pt = new Paint(t1.getPaint());
             float full = 54 * a.getResources().getDisplayMetrics().scaledDensity;
             pt.setTextSize(full);
             float w = pt.measureText("TRACKMANIA") * 1.06f;      // italic overhang
             float size = w > avail ? full * avail / w : full;
             int gap = -Math.round(dp(14) * size / full);        // the tight line gap shrinks with the words
-            t1.post(() -> { t1.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size); t2.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, size); t2.setPadding(0, gap, 0, 0); });
+            t1.post(() -> {
+                t1.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
+                t2.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
+                t2.setPadding(0, gap, 0, 0);
+            });
         });
         row.addView(left, new LinearLayout.LayoutParams(0, -1, 1f));
 
@@ -110,7 +136,7 @@ final class Launcher {
         right.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout card = new LinearLayout(a);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(20), dp(16), dp(20), dp(16));
+        card.setPadding(dp(20), dp(14), dp(20), dp(14));
         card.setBackground(round(Color.argb(150, 18, 22, 32), dp(14), Color.argb(60, 255, 255, 255)));
         statusTitle = text("", 15, TEXT, true);
         statusText = text("", 13, DIM, false);
@@ -124,12 +150,12 @@ final class Launcher {
         right.addView(card, new LinearLayout.LayoutParams(-1, -2));
         panel = new LinearLayout(a);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(0, dp(14), 0, dp(4));
-        // pages taller than the screen (LAN page on small displays) scroll
+        panel.setPadding(0, dp(12), 0, dp(4));
+        // pages taller than the screen scroll smoothly
         android.widget.ScrollView sv = new android.widget.ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(false);
-        sv.addView(panel, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        sv.addView(panel, new FrameLayout.LayoutParams(-1, -2));
         right.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
         row.addView(right, new LinearLayout.LayoutParams(dp(460), -1));
 
@@ -143,6 +169,7 @@ final class Launcher {
         String ver = "";
         try { ver = a.getPackageManager().getPackageInfo(a.getPackageName(), 0).versionName; } catch (Exception ignored) { }
         version.setText(S.f(R.string.version, ver));
+        plumLogo.setContentDescription(S.t(R.string.plum_logo_desc));
     }
 
     /** After a language change: all texts again, the current page rebuilt. */
@@ -159,8 +186,10 @@ final class Launcher {
         if (importing) return;
         statusTitle.setText(S.t(ready ? R.string.status_ready : R.string.status_none));
         statusTitle.setTextColor(ready ? Color.rgb(120, 230, 140) : ACCENT);
-        statusText.setText(detail);
-        bar.setVisibility(View.GONE);
+        if (!downloadingDriver) {
+            statusText.setText(detail);
+            bar.setVisibility(View.GONE);
+        }
         if (page.equals("main")) showMain();
     }
 
@@ -197,6 +226,20 @@ final class Launcher {
         showMain();
     }
 
+    void setDriverDownloadProgress(String msg, int percent) {
+        downloadingDriver = true;
+        bar.setVisibility(View.VISIBLE);
+        bar.setProgress(Math.max(0, Math.min(1000, percent * 10)));
+        statusText.setText(msg);
+    }
+
+    void setDriverDownloadFinished(boolean ok, String msg) {
+        downloadingDriver = false;
+        bar.setVisibility(View.GONE);
+        statusText.setText(msg);
+        if (page.equals("settings")) showSettings();
+    }
+
     /** Gamepad B / Back: one page up; true when handled. */
     boolean back() {
         if (importing) return true;
@@ -216,6 +259,7 @@ final class Launcher {
         play.setEnabled(ready);
         play.setAlpha(ready ? 1f : 0.35f);
         panel.addView(play);
+        panel.addView(button(S.f(R.string.btn_graphics_summary, graphicsShortSummary()), false, x -> { focusKey = null; showGraphics(); }));
         View lan = button(S.t(R.string.btn_lan), false, x -> { if (ready) showLan(); });
         lan.setEnabled(ready);
         lan.setAlpha(ready ? 1f : 0.35f);
@@ -223,7 +267,106 @@ final class Launcher {
         panel.addView(button(S.t(ready ? R.string.btn_reimport : R.string.btn_import), !ready, x -> showImport()));
         panel.addView(button(S.t(R.string.btn_settings), false, x -> { focusKey = null; showSettings(); }));
         panel.addView(button(S.t(R.string.btn_quit), false, x -> act.quit()));
-        panel.getChildAt(ready ? 0 : 2).requestFocus();
+        panel.getChildAt(ready ? 0 : 3).requestFocus();
+    }
+
+    private String graphicsShortSummary() {
+        String presetLbl = GFX_PRESET.label(prefs);
+        String resLbl = GFX_RES.label(prefs);
+        return presetLbl + " · " + resLbl;
+    }
+
+    // ------------------------------------------------------------------ Graphics settings
+    static final Setting GFX_RES      = new Setting(SystemConfigGbx.PREF_RES,      R.string.set_gfx_res,      "0|1920|1600|1280|960", R.string.set_gfx_res_vals);
+    static final Setting GFX_PRESET   = new Setting(SystemConfigGbx.PREF_PRESET,   R.string.set_gfx_preset,   "auto|very_fast|fast|nice|very_nice|custom", R.string.set_gfx_preset_vals);
+    static final Setting GFX_FPS      = new Setting("fps",                         R.string.set_fps,          "60|120|30", R.string.set_fps_vals);
+    static final Setting[] GFX_DETAILS = {
+            new Setting(SystemConfigGbx.PREF_SHADERS,  R.string.set_gfx_shaders,  "0|1|2|3",             R.string.set_gfx_quality_vals,  "2"),
+            new Setting(SystemConfigGbx.PREF_TEXTURES, R.string.set_gfx_textures, "0|1|2|3",             R.string.set_gfx_textures_vals, "2"),
+            new Setting(SystemConfigGbx.PREF_SHADOWS,  R.string.set_gfx_shadows,  "0|1|2|3|4",           R.string.set_gfx_shadows_vals,  "2"),
+            new Setting(SystemConfigGbx.PREF_FILTER,   R.string.set_gfx_filter,   "0|1|2|3|4|5",         R.string.set_gfx_filter_vals,   "3"),
+            new Setting(SystemConfigGbx.PREF_GEOM,     R.string.set_gfx_geom,     "0|1|2|3",             R.string.set_gfx_quality_vals,  "2"),
+            new Setting(SystemConfigGbx.PREF_AA,       R.string.set_gfx_aa,       "off|fxaa|msaa2|msaa4", R.string.set_gfx_aa_vals,      "fxaa"),
+            new Setting(SystemConfigGbx.PREF_BLOOM,    R.string.set_gfx_bloom,    "0|1|2",               R.string.set_gfx_bloom_vals,    "1"),
+            new Setting(SystemConfigGbx.PREF_BLUR,     R.string.set_gfx_blur,     "0|1",                 R.string.set_gfx_onoff_vals,    "0"),
+            new Setting(SystemConfigGbx.PREF_WATER,    R.string.set_gfx_water,    "0|1|2",               R.string.set_gfx_reflect_vals,  "1"),
+            new Setting(SystemConfigGbx.PREF_VREFL,    R.string.set_gfx_vrefl,    "0|1|2",               R.string.set_gfx_vrefl_vals,    "1"),
+            new Setting(SystemConfigGbx.PREF_VSYNC,    R.string.set_gfx_vsync,    "0|1|2",               R.string.set_gfx_vsync_vals,    "1"),
+    };
+
+    private static final String[] PRESET_CYCLE = { "auto", "very_fast", "fast", "nice", "very_nice" };
+
+    void showGraphics() {
+        leave();
+        page = "graphics";
+        panel.removeAllViews();
+        TextView note = text(S.t(R.string.gfx_note), 12, DIM, false);
+        note.setPadding(dp(4), 0, dp(4), dp(4));
+        panel.addView(note);
+
+        // 1. Resolution
+        TextView bRes = (TextView) button("", false, null);
+        Runnable refreshRes = () -> bRes.setText(S.f(R.string.setting_line, S.t(GFX_RES.label), GFX_RES.label(prefs)));
+        refreshRes.run();
+        bRes.setOnClickListener(x -> {
+            GFX_RES.next(prefs);
+            refreshRes.run();
+            act.graphicsResolutionChanged();
+        });
+        panel.addView(bRes);
+
+        // 2. Frame rate cap
+        TextView bFps = (TextView) button("", false, null);
+        Runnable refreshFps = () -> bFps.setText(S.f(R.string.setting_line, S.t(GFX_FPS.label), GFX_FPS.label(prefs)));
+        refreshFps.run();
+        bFps.setOnClickListener(x -> {
+            GFX_FPS.next(prefs);
+            refreshFps.run();
+        });
+        panel.addView(bFps);
+
+        // 3. Preset
+        TextView bPreset = (TextView) button("", true, null);
+        Runnable refreshPreset = () -> bPreset.setText(S.f(R.string.setting_line, S.t(GFX_PRESET.label), GFX_PRESET.label(prefs)));
+        refreshPreset.run();
+        bPreset.setOnClickListener(x -> {
+            String cur = GFX_PRESET.get(prefs);
+            int nextIdx = 0;
+            for (int i = 0; i < PRESET_CYCLE.length; i++) {
+                if (PRESET_CYCLE[i].equals(cur)) { nextIdx = (i + 1) % PRESET_CYCLE.length; break; }
+            }
+            SystemConfigGbx.applyPresetToPrefs(prefs, PRESET_CYCLE[nextIdx]);
+            focusKey = GFX_PRESET.key;
+            showGraphics();
+        });
+        panel.addView(bPreset);
+
+        View first = bRes;
+        if (GFX_RES.key.equals(focusKey)) first = bRes;
+        else if (GFX_FPS.key.equals(focusKey)) first = bFps;
+        else if (GFX_PRESET.key.equals(focusKey)) first = bPreset;
+
+        // 4. Individual detail knobs (shown whenever preset != auto)
+        if (!"auto".equals(GFX_PRESET.get(prefs))) {
+            for (Setting s : GFX_DETAILS) {
+                TextView b = (TextView) button("", false, null);
+                Runnable refresh = () -> b.setText(S.f(R.string.setting_line, S.t(s.label), s.label(prefs)));
+                refresh.run();
+                b.setOnClickListener(x -> {
+                    s.next(prefs);
+                    if (!"custom".equals(GFX_PRESET.get(prefs))) {
+                        prefs.edit().putString(SystemConfigGbx.PREF_PRESET, "custom").apply();
+                        refreshPreset.run();
+                    }
+                    refresh.run();
+                });
+                panel.addView(b);
+                if (s.key.equals(focusKey)) first = b;
+            }
+        }
+
+        panel.addView(button(S.t(R.string.btn_back), false, x -> showMain()));
+        first.requestFocus();
     }
 
     // ------------------------------------------------------------------ LAN games
@@ -337,12 +480,16 @@ final class Launcher {
         f.requestFocus();
     }
 
-    /** A setting: key in the prefs, label, stored values ("|", the first is the default) and the
+    /** A setting: key in the prefs, label, stored values ("|", optional defaultVal) and the
      *  string resource with the shown choices in the same order (0 = the language names). */
     static final class Setting {
-        final String key; final int label; final String[] values; final int labels;
-        Setting(String key, int label, String values, int labels) { this.key = key; this.label = label; this.values = values.split("\\|"); this.labels = labels; }
-        String get(SharedPreferences p) { return p.getString(key, values[0]); }
+        final String key; final int label; final String[] values; final int labels; final String defaultVal;
+        Setting(String key, int label, String values, int labels) { this(key, label, values, labels, null); }
+        Setting(String key, int label, String values, int labels, String defaultVal) {
+            this.key = key; this.label = label; this.values = values.split("\\|"); this.labels = labels;
+            this.defaultVal = defaultVal != null ? defaultVal : this.values[0];
+        }
+        String get(SharedPreferences p) { return p.getString(key, defaultVal); }
         int index(SharedPreferences p) { String cur = get(p); for (int k = 0; k < values.length; k++) if (values[k].equals(cur)) return k; return 0; }
         String label(SharedPreferences p) { String[] l = labels == 0 ? S.langLabels() : S.list(labels); return l[Math.min(index(p), l.length - 1)]; }
         void next(SharedPreferences p) { p.edit().putString(key, values[(index(p) + 1) % values.length]).apply(); }
@@ -351,7 +498,6 @@ final class Launcher {
     static final Setting[] SETTINGS = {
             new Setting("lang", R.string.set_lang, S.LANGS, 0),
             new Setting("driver", R.string.set_driver, "auto|turnip|system", R.string.set_driver_vals),
-            new Setting("fps", R.string.set_fps, "60|120|30", R.string.set_fps_vals),
             new Setting("touch", R.string.set_touch, "auto|on|off", R.string.set_touch_vals),
             new Setting("hudcalm", R.string.set_hud, "1|0", R.string.set_hud_vals),
             new Setting("tracks", R.string.set_tracks, "all|800|400|0", R.string.set_tracks_vals),
@@ -359,6 +505,7 @@ final class Launcher {
     };
 
     static String get(SharedPreferences p, String key) {
+        if ("fps".equals(key)) return GFX_FPS.get(p);
         for (Setting s : SETTINGS) if (s.key.equals(key)) return s.get(p);
         return "";
     }
@@ -366,6 +513,7 @@ final class Launcher {
     /** Shows the current page again (after a dialog changed something on it). */
     void refreshPage() {
         switch (page) {
+            case "graphics": showGraphics(); break;
             case "settings": showSettings(); break;
             case "lan": showLan(); break;
             default: if (page.startsWith("lan")) showLan(); else showMain();
@@ -378,19 +526,31 @@ final class Launcher {
         panel.removeAllViews();
         View first = button(S.f(R.string.btn_player_name, playerName(prefs)), false, x -> act.lanEditName());
         panel.addView(first);
+        String ddVer = act.ddTurnipVersion();
+        boolean hasDd = ddVer != null && !ddVer.isEmpty();
+
         for (Setting s : SETTINGS) {
             final String customName = s.key.equals("driver") ? act.customDriverName() : null;
             final boolean hasCustom = customName != null && !customName.isEmpty();
             final String[] vals;
             final String[] labels;
-            if (s.key.equals("driver") && hasCustom) {
+            if (s.key.equals("driver")) {
                 String[] baseL = S.list(s.labels);
-                vals = new String[s.values.length + 1];
-                labels = new String[baseL.length + 1];
-                System.arraycopy(s.values, 0, vals, 0, s.values.length);
-                System.arraycopy(baseL, 0, labels, 0, baseL.length);
-                vals[s.values.length] = "custom";
-                labels[baseL.length] = S.f(R.string.set_driver_custom, customName);
+                String[] adjBase = new String[baseL.length];
+                adjBase[0] = hasDd ? S.f(R.string.set_driver_auto_dd, ddVer) : baseL[0];
+                adjBase[1] = hasDd ? S.f(R.string.set_driver_turnip_dd, ddVer) : baseL[1];
+                adjBase[2] = baseL[2];
+                if (hasCustom) {
+                    vals = new String[s.values.length + 1];
+                    labels = new String[adjBase.length + 1];
+                    System.arraycopy(s.values, 0, vals, 0, s.values.length);
+                    System.arraycopy(adjBase, 0, labels, 0, adjBase.length);
+                    vals[s.values.length] = "custom";
+                    labels[adjBase.length] = S.f(R.string.set_driver_custom, customName);
+                } else {
+                    vals = s.values;
+                    labels = adjBase;
+                }
             } else {
                 vals = s.values;
                 labels = s.labels == 0 ? S.langLabels() : S.list(s.labels);
@@ -411,11 +571,16 @@ final class Launcher {
                     S.apply(a, next);
                     focusKey = s.key;
                     act.languageChanged();
-                } else refresh.run();
+                } else {
+                    if (s.key.equals("driver")) act.driverModeChanged();
+                    refresh.run();
+                }
             });
             panel.addView(b);
             if (s.key.equals(focusKey)) first = b;
             if (s.key.equals("driver")) {
+                String ddBtnLbl = hasDd ? S.f(R.string.btn_update_dd_turnip, ddVer) : S.t(R.string.btn_download_dd_turnip);
+                panel.addView(button(ddBtnLbl, !hasDd, x -> act.downloadDdTurnip()));
                 panel.addView(button(S.t(R.string.btn_import_driver), false, x -> act.importVulkanDriver()));
                 if (hasCustom) {
                     panel.addView(button(S.f(R.string.btn_remove_driver, customName), false, x -> {
@@ -454,10 +619,10 @@ final class Launcher {
 
     // ------------------------------------------------------------------ widgets
     private View button(String label, boolean primary, View.OnClickListener l) {
-        TextView b = text(label, primary ? 19 : 15, TEXT, true);
+        TextView b = text(label, primary ? 18 : 14, TEXT, true);
         b.setTypeface(Typeface.create(Typeface.DEFAULT_BOLD, primary ? Typeface.BOLD_ITALIC : Typeface.BOLD));
         b.setLetterSpacing(0.04f);
-        b.setPadding(dp(20), dp(primary ? 16 : 12), dp(20), dp(primary ? 16 : 12));
+        b.setPadding(dp(18), dp(primary ? 14 : 11), dp(18), dp(primary ? 14 : 11));
         b.setFocusable(true); b.setClickable(true);
         StateListDrawable sl = new StateListDrawable();
         GradientDrawable on = round(ACCENT, dp(10), 0);
@@ -471,7 +636,7 @@ final class Launcher {
         });
         if (l != null) b.setOnClickListener(l);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.topMargin = dp(8);
+        lp.topMargin = dp(7);
         b.setLayoutParams(lp);
         return b;
     }

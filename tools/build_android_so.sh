@@ -43,7 +43,6 @@ if [ -d "$BD/adrenotools" ]; then
     [ -n "$SRC" ] && $NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded -o "$ROOT/android/app/src/main/jniLibs/arm64-v8a/$h" "$SRC"
   done
 fi
-if [ -f "$ROOT/third_party/turnip/libvulkan_turnip.so" ]; then
-  cp "$ROOT/third_party/turnip/libvulkan_turnip.so" "$ROOT/android/app/src/main/jniLibs/arm64-v8a/libvulkan_turnip.so"
-fi
+# Never bundle Turnip inside jniLibs/ (on-demand Droid-Deck/Drivers DD-Turnip-Emu is used instead).
+rm -f "$ROOT/android/app/src/main/jniLibs/arm64-v8a/libvulkan_turnip.so"
 ls -la $BD/libtmturbo.so $ROOT/android/app/src/main/jniLibs/arm64-v8a/

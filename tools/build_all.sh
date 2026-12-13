@@ -34,7 +34,31 @@ if [ "$LAZY" = 1 ]; then
   (cd android && sh ./gradlew --no-daemon -q -PlazyJit=true assembleDebug)
   VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
   APK="out/TrackmaniaTurbo-Android-Lazy-$VER.apk"
-  cp android/app/build/outputs/apk/debug/app-debug.apk "$APK"
+  BT=$(ls -d "${ANDROID_SDK:-/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -n1)
+  SRC_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+  if "$BT/zipalign" -h 2>&1 | grep -q -- '-P '; then
+    "$BT/zipalign" -f -P 16 4 "$SRC_APK" "$APK.aligned"
+    SRC_APK="$APK.aligned"
+  fi
+  "$BT/apksigner" sign --ks "$ANDROID_USER_HOME/debug.keystore" --ks-pass pass:android --key-pass pass:android \
+    --ks-key-alias androiddebugkey --v1-signing-enabled false --v2-signing-enabled true \
+    --v3-signing-enabled true --v4-signing-enabled false --out "$APK" "$SRC_APK"
+  rm -f "$APK.aligned"
+  $PY - "$APK" <<'PYEOF'
+import struct, sys, zipfile
+apk = sys.argv[1]
+with zipfile.ZipFile(apk) as z:
+    for info in z.infolist():
+        if info.filename.endswith(".so"):
+            assert info.compress_type == 0, f"{info.filename} is compressed"
+            with open(apk, "rb") as f:
+                f.seek(info.header_offset)
+                _, _, _, _, _, _, _, _, _, fnlen, exlen = struct.unpack("<IHHHHHIIIHH", f.read(30))
+                off = info.header_offset + 30 + fnlen + exlen
+                assert off % 16384 == 0, f"{info.filename} offset {off} not 16-KiB aligned"
+print("16-KiB APK .so alignment verified")
+PYEOF
+  "$BT/apksigner" verify --print-certs "$APK"
   (cd out && sha256sum "$(basename "$APK")" > SHA256SUMS.txt)
   step "done: $APK"
   ls -la "$APK" out/SHA256SUMS.txt
@@ -96,6 +120,17 @@ echo "sdk.dir=${ANDROID_SDK:-/sdk}" > android/local.properties
 export GRADLE_USER_HOME="$ROOT/work/gradle" ANDROID_USER_HOME="$ROOT/work/android-user"   # the signing key stays the same between builds
 (cd android && sh ./gradlew --no-daemon -q assembleDebug)
 VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts)
-cp android/app/build/outputs/apk/debug/app-debug.apk "out/TrackmaniaTurbo-Android-$VER.apk"
-step "done: out/TrackmaniaTurbo-Android-$VER.apk"
-ls -la "out/TrackmaniaTurbo-Android-$VER.apk"
+APK="out/TrackmaniaTurbo-Android-$VER.apk"
+BT=$(ls -d "${ANDROID_SDK:-/sdk}"/build-tools/* 2>/dev/null | sort -V | tail -n1)
+SRC_APK="android/app/build/outputs/apk/debug/app-debug.apk"
+if "$BT/zipalign" -h 2>&1 | grep -q -- '-P '; then
+  "$BT/zipalign" -f -P 16 4 "$SRC_APK" "$APK.aligned"
+  SRC_APK="$APK.aligned"
+fi
+"$BT/apksigner" sign --ks "$ANDROID_USER_HOME/debug.keystore" --ks-pass pass:android --key-pass pass:android \
+  --ks-key-alias androiddebugkey --v1-signing-enabled false --v2-signing-enabled true \
+  --v3-signing-enabled true --v4-signing-enabled false --out "$APK" "$SRC_APK"
+rm -f "$APK.aligned"
+"$BT/apksigner" verify --print-certs "$APK"
+step "done: $APK"
+ls -la "$APK"
