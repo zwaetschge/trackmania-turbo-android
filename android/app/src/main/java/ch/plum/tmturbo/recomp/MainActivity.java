@@ -67,6 +67,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
 
     private TextView status, log;
     private SurfaceView gameView;
+    private FrameLayout rootFrame;
     Surface surfaceHolderSurface() { return gameView != null ? gameView.getHolder().getSurface() : null; }
     private View overlay;
     private Launcher launcher;
@@ -102,6 +103,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         S.apply(this, getSharedPreferences("launcher", MODE_PRIVATE).getString("lang", "auto"));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.BLACK);
+        rootFrame = frame;
         SurfaceView sv = new SurfaceView(this);
         gameView = sv;
         sv.getHolder().addCallback(this);
@@ -151,7 +154,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
             }
             return false;
         });
-        frame.addView(sv, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        frame.addView(sv, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, android.view.Gravity.CENTER));
+        frame.addOnLayoutChangeListener((v, l, t, r, bot, ol, ot, or, ob) -> {
+            if ((r - l) != (or - ol) || (bot - t) != (ob - ot)) {
+                ui.post(this::applySurfaceResolution);
+            }
+        });
         // On-screen gamepad (setting "Touch-Steuerung"; automatic = when no controller is there)
         touchPad = new TouchPad(this, (buttons, lt, rt, lx, ly) -> {
             int slot = slotFor(TOUCH_DEVICE, true);
@@ -199,6 +208,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         frame.addView(root, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         prefs = getSharedPreferences("launcher", MODE_PRIVATE);
+        SystemConfigGbx.migrateLegacyResPref(prefs);
         driverManager = new VulkanDriverManager(this, prefs);
         applySurfaceResolution();
         android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
@@ -414,26 +424,97 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
-    /** Applies the Launcher's internal resolution (aspect-preserving) to the game SurfaceView. */
+    /** Applies the Launcher's height tier + Aspect Ratio (Auto/4:3/16:10/16:9/Stretch) to the game SurfaceView,
+     *  centering distortion-free letterbox/pillarbox bounds (Gravity.CENTER) with 1:1 touch mapping on gameView. */
     void applySurfaceResolution() {
         if (gameView == null || prefs == null) return;
-        int targetW = 0;
-        try { targetW = Integer.parseInt(prefs.getString(SystemConfigGbx.PREF_RES, "0")); } catch (Exception ignored) { }
-        if (targetW <= 0) {
-            gameView.getHolder().setSizeFromLayout();
-            return;
+        int targetH = SystemConfigGbx.normalizeResHeight(prefs.getString(SystemConfigGbx.PREF_RES, "0"));
+        String aspectMode = prefs.getString(SystemConfigGbx.PREF_ASPECT, "auto");
+
+        int dispW = rootFrame != null ? rootFrame.getWidth() : 0;
+        int dispH = rootFrame != null ? rootFrame.getHeight() : 0;
+        if (dispW <= 0 || dispH <= 0) {
+            android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            dispW = Math.max(dm.widthPixels, dm.heightPixels);
+            dispH = Math.min(dm.widthPixels, dm.heightPixels);
         }
-        android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getRealMetrics(dm);
-        int natW = Math.max(dm.widthPixels, dm.heightPixels);
-        int natH = Math.min(dm.widthPixels, dm.heightPixels);
-        if (natW <= 0 || natH <= 0) { natW = 1920; natH = 1080; }
-        int sw = Math.min(targetW, natW);
-        int sh = Math.round((float) sw * (float) natH / (float) natW);
+        if (dispW <= 0 || dispH <= 0) { dispW = 1920; dispH = 1080; }
+        float dispAspect = (float) dispW / (float) dispH;
+
+        float targetAspect;
+        boolean letterbox;
+        if ("4:3".equals(aspectMode)) {
+            targetAspect = 4f / 3f;
+            letterbox = true;
+        } else if ("16:10".equals(aspectMode)) {
+            targetAspect = 16f / 10f;
+            letterbox = true;
+        } else if ("16:9".equals(aspectMode)) {
+            targetAspect = 16f / 9f;
+            letterbox = true;
+        } else if ("stretch".equals(aspectMode)) {
+            targetAspect = 16f / 9f;
+            letterbox = false;
+        } else {
+            // Auto (Device): match the physical display/window aspect (4:3, 31:27, 16:10, 16:9, ultrawide...)
+            targetAspect = dispAspect;
+            letterbox = false;
+        }
+
+        int viewW = FrameLayout.LayoutParams.MATCH_PARENT;
+        int viewH = FrameLayout.LayoutParams.MATCH_PARENT;
+        int fitW = dispW;
+        int fitH = dispH;
+        if (letterbox && Math.abs(dispAspect - targetAspect) > 0.01f) {
+            if (dispAspect > targetAspect) {
+                // Wider screen -> pillarbox (black bars left & right)
+                fitH = dispH;
+                fitW = Math.min(dispW, Math.round(dispH * targetAspect));
+            } else {
+                // Taller screen -> letterbox (black bars top & bottom)
+                fitW = dispW;
+                fitH = Math.min(dispH, Math.round(dispW / targetAspect));
+            }
+            viewW = fitW;
+            viewH = fitH;
+        }
+
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) gameView.getLayoutParams();
+        if (lp == null || lp.width != viewW || lp.height != viewH || lp.gravity != android.view.Gravity.CENTER) {
+            gameView.setLayoutParams(new FrameLayout.LayoutParams(viewW, viewH, android.view.Gravity.CENTER));
+        }
+
+        int sw, sh;
+        if (targetH <= 0) {
+            // Native height within the active aspect box
+            if ("stretch".equals(aspectMode)) {
+                sh = dispH;
+                sw = Math.round(sh * targetAspect);
+            } else {
+                sw = fitW;
+                sh = fitH;
+            }
+        } else {
+            sh = Math.min(targetH, fitH);
+            sw = Math.round(sh * targetAspect);
+            if (letterbox && sw > fitW) {
+                sw = fitW;
+                sh = Math.round(fitW / targetAspect);
+            }
+        }
         sw = Math.max(320, sw & ~1);
-        sh = Math.max(180, sh & ~1);
-        Log.i(TAG, "applySurfaceResolution targetW=" + targetW + " -> " + sw + "x" + sh + " (native " + natW + "x" + natH + ")");
-        gameView.getHolder().setFixedSize(sw, sh);
+        sh = Math.max(240, sh & ~1);
+
+        if (targetH <= 0 && "auto".equals(aspectMode)) {
+            gameView.getHolder().setSizeFromLayout();
+            Log.i(TAG, "applySurfaceResolution mode=auto native (" + dispW + "x" + dispH + ")");
+        } else {
+            gameView.getHolder().setFixedSize(sw, sh);
+            Log.i(TAG, "applySurfaceResolution mode=" + aspectMode + " targetH=" + targetH
+                    + " -> buf " + sw + "x" + sh + " view " + fitW + "x" + fitH
+                    + " (display " + dispW + "x" + dispH + ")");
+        }
     }
 
     private volatile boolean ddDownloading;

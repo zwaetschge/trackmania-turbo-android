@@ -1443,7 +1443,75 @@ static void out_GetDesc(void) {
         wr32(g + 80, d.AttachedToDesktop); wr32(g + 84, d.Rotation);
         wr32(g + 88, (uint32_t)(uintptr_t)d.Monitor); }
     RET(0, 2); }
-static void out_GetDisplayModeList(void) { auto* o = N<IDXGIOutput>(ARG(0)); UINT n = ARG(3) ? rd32(ARG(3)) : 0; HRESULT hr = o->GetDisplayModeList((DXGI_FORMAT)ARG(1), ARG(2), &n, ARG(4) ? (DXGI_MODE_DESC*)G2H(ARG(4)) : nullptr); if (ARG(3)) wr32(ARG(3), n); RET((uint32_t)hr, 5); }
+extern "C" void tm_user32_client_size(int *w, int *h);
+static void out_GetDisplayModeList(void) {
+    auto* o = N<IDXGIOutput>(ARG(0));
+    DXGI_FORMAT fmt = (DXGI_FORMAT)ARG(1);
+    UINT flags = ARG(2);
+    UINT cap = ARG(3) ? rd32(ARG(3)) : 0;
+    DXGI_MODE_DESC* out = ARG(4) ? (DXGI_MODE_DESC*)G2H(ARG(4)) : nullptr;
+
+    // Collect DXVK native modes plus the active SurfaceView renderW x renderH and standard
+    // 4:3, 31:27, 3:2, 16:10, and 16:9 modes so games enumerate every handheld aspect natively.
+    std::vector<DXGI_MODE_DESC> modes;
+    if (o) {
+        UINT n = 0;
+        if (SUCCEEDED(o->GetDisplayModeList(fmt, flags, &n, nullptr)) && n > 0) {
+            modes.resize(n);
+            if (FAILED(o->GetDisplayModeList(fmt, flags, &n, modes.data()))) modes.clear();
+            else modes.resize(n);
+        }
+    }
+    auto add_mode = [&](UINT w, UINT h, UINT hz) {
+        if (w < 320 || h < 240) return;
+        for (const auto& m : modes) {
+            if (m.Width == w && m.Height == h &&
+                m.RefreshRate.Numerator == hz && m.RefreshRate.Denominator == 1) return;
+        }
+        DXGI_MODE_DESC d{};
+        d.Width = w;
+        d.Height = h;
+        d.RefreshRate.Numerator = hz;
+        d.RefreshRate.Denominator = 1;
+        d.Format = fmt;
+        d.ScanlineOrdering = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
+        d.Scaling = DXGI_MODE_SCALING_UNSPECIFIED;
+        modes.push_back(d);
+    };
+    int cw = 0, ch = 0;
+    tm_user32_client_size(&cw, &ch);
+    if (cw > 0 && ch > 0) {
+        add_mode((UINT)cw, (UINT)ch, 60);
+        add_mode((UINT)cw, (UINT)ch, 120);
+    }
+    static const struct { UINT w, h; } kStdModes[] = {
+        // 4:3 (Retroid Pocket Nova / Mini / retro handhelds)
+        {  640,  480 }, {  720,  540 }, {  800,  600 }, {  960,  720 },
+        { 1024,  768 }, { 1200,  900 }, { 1280,  960 }, { 1440, 1080 }, { 1600, 1200 },
+        // 31:27 (Retroid Pocket Classic) & 3:2
+        {  826,  720 }, { 1240, 1080 }, { 1080,  720 }, { 1440,  960 },
+        // 16:10 (tablets / Steam Deck / iPlay 60 / Tab S8 Ultra)
+        {  864,  540 }, { 1152,  720 }, { 1280,  800 }, { 1440,  900 }, { 1920, 1200 },
+        // 16:9
+        {  960,  540 }, { 1280,  720 }, { 1600,  900 }, { 1920, 1080 }, { 2560, 1440 },
+    };
+    for (const auto& sm : kStdModes) add_mode(sm.w, sm.h, 60);
+
+    std::sort(modes.begin(), modes.end(), [](const DXGI_MODE_DESC& a, const DXGI_MODE_DESC& b) {
+        if (a.Width != b.Width) return a.Width < b.Width;
+        if (a.Height != b.Height) return a.Height < b.Height;
+        return a.RefreshRate.Numerator < b.RefreshRate.Numerator;
+    });
+
+    if (!out) {
+        if (ARG(3)) wr32(ARG(3), (UINT)modes.size());
+        RET(HR_OK, 5);
+    }
+    UINT copy_n = std::min(cap, (UINT)modes.size());
+    if (copy_n > 0) memcpy(out, modes.data(), copy_n * sizeof(DXGI_MODE_DESC));
+    if (ARG(3)) wr32(ARG(3), copy_n);
+    RET(copy_n < modes.size() ? 0x887A0005u /* DXGI_ERROR_MORE_DATA */ : HR_OK, 5);
+}
 static void out_FindClosestMatchingMode(void) { auto* o = N<IDXGIOutput>(ARG(0)); HRESULT hr = o->FindClosestMatchingMode((DXGI_MODE_DESC*)G2H(ARG(1)), (DXGI_MODE_DESC*)G2H(ARG(2)), as_unknown(ARG(3))); RET((uint32_t)hr, 4); }
 static void out_ok1(void) { RET(HR_OK, 1); }
 static void out_ok2(void) { RET(HR_OK, 2); }

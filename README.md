@@ -105,6 +105,11 @@ afterwards.
 - **Controls:** built-in or Bluetooth controller, up to 4 at once, rumble.
   A **touch gamepad** (stick, gas, brake, A/B/Y/☰) appears automatically when no controller is
   connected; setting "Touch controls": automatic / always / off.
+- **Graphics & Aspect Ratios (4:3 / 16:10 / 31:27 / 16:9 / Ultrawide):** configure resolution
+  (`Native | 1080p | 900p | 720p | 540p`, width computed dynamically from the target aspect),
+  aspect ratio (`Auto (Device) | 4:3 | 16:10 | 16:9 | Stretch`, centered pillarbox/letterbox with
+  1:1 touch mapping when differing from the screen), FPS cap, and graphics presets/details directly
+  from the launcher.
 - **Mouse/touch in the menus:** tap = click; tapping the top edge opens the ManiaPlanet bar with
   the game's graphics, sound and control settings.
 - **LAN play** over Wi-Fi, all from the start screen: one device **LAN game → Host game**

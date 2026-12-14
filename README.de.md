@@ -106,6 +106,11 @@ danach die Spieldaten neu importieren.
 - **Steuerung:** eingebauter oder Bluetooth-Controller, bis zu 4 gleichzeitig, Vibration.
   **Touch-Gamepad** (Stick, Gas, Bremse, A/B/Y/☰) automatisch ohne Controller;
   Einstellung „Touch-Steuerung“: automatisch / immer / aus.
+- **Grafik & Seitenverhältnisse (4:3 / 16:10 / 31:27 / 16:9 / Ultrawide):** Auflösung
+  (`Nativ | 1080p | 900p | 720p | 540p`, Breite dynamisch passend zum Seitenverhältnis),
+  Seitenverhältnis (`Auto (Gerät) | 4:3 | 16:10 | 16:9 | Strecken`, zentriertes Pillarbox/Letterbox
+  mit 1:1-Touch-Mapping bei abweichendem Bildschirmformat), FPS-Limit und Grafik-Presets direkt im
+  Launcher einstellbar.
 - **Maus/Touch in den Menüs:** Antippen = Klick; oben an den Rand tippen öffnet die
   ManiaPlanet-Leiste mit den Grafik-, Ton- und Steuerungs-Einstellungen des Spiels.
 - **LAN-Spiel** über WLAN, alles im Startbildschirm: ein Gerät **LAN-Spiel → Spiel eröffnen**

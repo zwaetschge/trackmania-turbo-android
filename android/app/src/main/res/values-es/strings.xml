@@ -101,6 +101,8 @@
     <string name="gfx_note">"Se aplica a SystemConfig antes de iniciar. Elige Auto (en juego) para mantener intactos los ajustes internos."</string>
     <string name="set_gfx_res">"Resolución"</string>
     <string name="set_gfx_res_vals">"Nativa|1080p|900p|720p|540p"</string>
+    <string name="set_gfx_aspect">"Relación de aspecto"</string>
+    <string name="set_gfx_aspect_vals">"Auto (dispositivo)|4:3|16:10|16:9|Estirar"</string>
     <string name="set_gfx_preset">"Preajuste"</string>
     <string name="set_gfx_preset_vals">"Auto (en juego)|Muy rápido|Rápido|Bonito|Muy bonito|Personalizado"</string>
     <string name="set_gfx_shaders">"Shaders"</string>

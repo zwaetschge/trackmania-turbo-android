@@ -35,6 +35,7 @@ final class SystemConfigGbx {
     private static final int CHUNK_GEOMETRY      = 0x0b01303a; // 1 u32: geometryQuality
 
     static final String PREF_RES      = "gfx_res";
+    static final String PREF_ASPECT   = "gfx_aspect";
     static final String PREF_PRESET   = "gfx_preset";
     static final String PREF_SHADERS  = "gfx_shaders";
     static final String PREF_TEXTURES = "gfx_textures";
@@ -50,7 +51,8 @@ final class SystemConfigGbx {
 
     static final class Config {
         final String preset;
-        final int resWidth;       // 0 = native, else 1920 / 1600 / 1280 / 960
+        final int resHeight;      // 0 = native, else 1080 / 900 / 720 / 540
+        final String aspect;      // auto | 4:3 | 16:10 | 16:9 | stretch
         final int shaders;        // 0..3
         final int textures;       // 0..3
         final int shadows;        // 0..4
@@ -63,11 +65,12 @@ final class SystemConfigGbx {
         final int vehicleReflect; // 0..2
         final int vsync;          // 0..2
 
-        Config(String preset, int resWidth, int shaders, int textures, int shadows,
+        Config(String preset, int resHeight, String aspect, int shaders, int textures, int shadows,
                int filterAniso, int geometry, String aa, int bloom, int motionBlur,
                int waterReflect, int vehicleReflect, int vsync) {
             this.preset = preset;
-            this.resWidth = resWidth;
+            this.resHeight = resHeight;
+            this.aspect = aspect;
             this.shaders = shaders;
             this.textures = textures;
             this.shadows = shadows;
@@ -90,15 +93,33 @@ final class SystemConfigGbx {
         int postFxEnable() { return (bloom > 0 || motionBlur > 0) ? 1 : 0; }
 
         String summary() {
-            String r = resWidth > 0 ? (resWidth + "w") : "native";
-            if ("auto".equals(preset)) return "preset=auto res=" + r;
-            return "preset=" + preset + " res=" + r
+            String r = resHeight > 0 ? (resHeight + "p") : "native";
+            if ("auto".equals(preset)) return "preset=auto res=" + r + " aspect=" + aspect;
+            return "preset=" + preset + " res=" + r + " aspect=" + aspect
                     + " sh=" + shaders + " tex=" + textures + " shd=" + shadows
                     + " af=" + filterAniso + " geo=" + geometry + " aa=" + aa
                     + " bloom=" + bloom + " blur=" + motionBlur
                     + " water=" + waterReflect + " vrefl=" + vehicleReflect
                     + " vsync=" + vsync;
         }
+    }
+
+    /** Maps legacy 16:9 width pref values (1920/1600/1280/960) to aspect-independent height tiers. */
+    static int normalizeResHeight(String raw) {
+        int v = parseInt(raw, 0);
+        if (v == 1920) return 1080;
+        if (v == 1600) return 900;
+        if (v == 1280) return 720;
+        if (v == 960)  return 540;
+        if (v == 1080 || v == 900 || v == 720 || v == 540) return v;
+        return 0;
+    }
+
+    static void migrateLegacyResPref(SharedPreferences p) {
+        String raw = p.getString(PREF_RES, "0");
+        int h = normalizeResHeight(raw);
+        String norm = String.valueOf(h);
+        if (!norm.equals(raw)) p.edit().putString(PREF_RES, norm).apply();
     }
 
     static void applyPresetToPrefs(SharedPreferences prefs, String preset) {
@@ -137,7 +158,12 @@ final class SystemConfigGbx {
 
     static Config fromPrefs(SharedPreferences p) {
         String preset = p.getString(PREF_PRESET, "auto");
-        int res = parseInt(p.getString(PREF_RES, "0"), 0);
+        int res = normalizeResHeight(p.getString(PREF_RES, "0"));
+        String aspect = p.getString(PREF_ASPECT, "auto");
+        if (!"auto".equals(aspect) && !"4:3".equals(aspect) && !"16:10".equals(aspect)
+                && !"16:9".equals(aspect) && !"stretch".equals(aspect)) {
+            aspect = "auto";
+        }
         int sh  = clamp(parseInt(p.getString(PREF_SHADERS, "2"), 2), 0, 3);
         int tex = clamp(parseInt(p.getString(PREF_TEXTURES, "2"), 2), 0, 3);
         int shd = clamp(parseInt(p.getString(PREF_SHADOWS, "2"), 2), 0, 4);
@@ -149,7 +175,7 @@ final class SystemConfigGbx {
         int water = clamp(parseInt(p.getString(PREF_WATER, "1"), 1), 0, 2);
         int vrefl = clamp(parseInt(p.getString(PREF_VREFL, "1"), 1), 0, 2);
         int vsync = clamp(parseInt(p.getString(PREF_VSYNC, "1"), 1), 0, 2);
-        return new Config(preset, res, sh, tex, shd, af, geo, aa, bloom, blur, water, vrefl, vsync);
+        return new Config(preset, res, aspect, sh, tex, shd, af, geo, aa, bloom, blur, water, vrefl, vsync);
     }
 
     static File configFile(File userDir) {
@@ -164,7 +190,7 @@ final class SystemConfigGbx {
         Config cfg = fromPrefs(prefs);
         File file = configFile(userDir);
         boolean autoPreset = "auto".equals(cfg.preset);
-        if (autoPreset && cfg.resWidth == 0) {
+        if (autoPreset && cfg.resHeight == 0 && "auto".equals(cfg.aspect)) {
             return "unchanged (" + cfg.summary() + ")";
         }
         if (autoPreset && !file.isFile()) {

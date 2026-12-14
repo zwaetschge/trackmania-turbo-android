@@ -274,11 +274,14 @@ final class Launcher {
     private String graphicsShortSummary() {
         String presetLbl = GFX_PRESET.label(prefs);
         String resLbl = GFX_RES.label(prefs);
+        String asp = GFX_ASPECT.get(prefs);
+        if (!"auto".equals(asp)) return presetLbl + " · " + resLbl + " · " + GFX_ASPECT.label(prefs);
         return presetLbl + " · " + resLbl;
     }
 
     // ------------------------------------------------------------------ Graphics settings
-    static final Setting GFX_RES      = new Setting(SystemConfigGbx.PREF_RES,      R.string.set_gfx_res,      "0|1920|1600|1280|960", R.string.set_gfx_res_vals);
+    static final Setting GFX_RES      = new Setting(SystemConfigGbx.PREF_RES,      R.string.set_gfx_res,      "0|1080|900|720|540", R.string.set_gfx_res_vals);
+    static final Setting GFX_ASPECT   = new Setting(SystemConfigGbx.PREF_ASPECT,   R.string.set_gfx_aspect,   "auto|4:3|16:10|16:9|stretch", R.string.set_gfx_aspect_vals, "auto");
     static final Setting GFX_PRESET   = new Setting(SystemConfigGbx.PREF_PRESET,   R.string.set_gfx_preset,   "auto|very_fast|fast|nice|very_nice|custom", R.string.set_gfx_preset_vals);
     static final Setting GFX_FPS      = new Setting("fps",                         R.string.set_fps,          "60|120|30", R.string.set_fps_vals);
     static final Setting[] GFX_DETAILS = {
@@ -316,7 +319,18 @@ final class Launcher {
         });
         panel.addView(bRes);
 
-        // 2. Frame rate cap
+        // 2. Aspect ratio (Auto / 4:3 / 16:10 / 16:9 / Stretch)
+        TextView bAspect = (TextView) button("", false, null);
+        Runnable refreshAspect = () -> bAspect.setText(S.f(R.string.setting_line, S.t(GFX_ASPECT.label), GFX_ASPECT.label(prefs)));
+        refreshAspect.run();
+        bAspect.setOnClickListener(x -> {
+            GFX_ASPECT.next(prefs);
+            refreshAspect.run();
+            act.graphicsResolutionChanged();
+        });
+        panel.addView(bAspect);
+
+        // 3. Frame rate cap
         TextView bFps = (TextView) button("", false, null);
         Runnable refreshFps = () -> bFps.setText(S.f(R.string.setting_line, S.t(GFX_FPS.label), GFX_FPS.label(prefs)));
         refreshFps.run();
@@ -326,7 +340,7 @@ final class Launcher {
         });
         panel.addView(bFps);
 
-        // 3. Preset
+        // 4. Preset
         TextView bPreset = (TextView) button("", true, null);
         Runnable refreshPreset = () -> bPreset.setText(S.f(R.string.setting_line, S.t(GFX_PRESET.label), GFX_PRESET.label(prefs)));
         refreshPreset.run();
@@ -344,6 +358,7 @@ final class Launcher {
 
         View first = bRes;
         if (GFX_RES.key.equals(focusKey)) first = bRes;
+        else if (GFX_ASPECT.key.equals(focusKey)) first = bAspect;
         else if (GFX_FPS.key.equals(focusKey)) first = bFps;
         else if (GFX_PRESET.key.equals(focusKey)) first = bPreset;
 

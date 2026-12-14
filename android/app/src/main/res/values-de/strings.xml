@@ -101,6 +101,8 @@
     <string name="gfx_note">"Wird vor dem Start in Trackmania Turbos SystemConfig geschrieben. Mit Auto (im Spiel) bleiben In-Game-Einstellungen unverändert."</string>
     <string name="set_gfx_res">"Auflösung"</string>
     <string name="set_gfx_res_vals">"Nativ|1080p|900p|720p|540p"</string>
+    <string name="set_gfx_aspect">"Seitenverhältnis"</string>
+    <string name="set_gfx_aspect_vals">"Auto (Gerät)|4:3|16:10|16:9|Strecken"</string>
     <string name="set_gfx_preset">"Voreinstellung"</string>
     <string name="set_gfx_preset_vals">"Auto (im Spiel)|Sehr schnell|Schnell|Schön|Sehr schön|Benutzerdefiniert"</string>
     <string name="set_gfx_shaders">"Shader"</string>
