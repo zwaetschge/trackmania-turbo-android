@@ -61,7 +61,9 @@ int      tm_video_native(void);
 uint32_t tm_video_vp8_decode_va(void);
 void     tm_parallel_register(void);
 recomp_func_t tm_parallel_wrap_export(const char *dll, const char *name, recomp_func_t fn);
-void     tm_cpu_bind(void);                        /* give this host thread a guest state object */
+void     tm_cpu_bind(void);                        /* give this host thread a guest state object & pin to big cores */
+void     tm_pin_big_cores(void);                   /* pin current thread away from LITTLE cores on big.LITTLE SoCs */
+int      tm_guest_tids_snapshot(int32_t *out, int cap, uint32_t *gen_out); /* active guest TIDs for Android ADPF */
 #if defined(RECOMP_CPU_STRUCT) && defined(RECOMP_CPU_TLS_SLOT)
 static inline int tm_cpu_bound(void) { return recomp_cpu_get() != NULL; }
 #else

@@ -149,6 +149,7 @@ uint32_t tm_openal_take_queue_count(void) { return __atomic_exchange_n(&g_al_que
 uint32_t tm_openal_take_underrun_count(void) { return __atomic_exchange_n(&g_al_underruns, 0u, __ATOMIC_RELAXED); }
 static void shim_alSourcePlay(void) {
     ALuint src = (ALuint)ARG(0);
+    TM_BLOCKING_BEGIN();
     ALint queued = 0, state = 0;
     alGetSourcei(src, AL_BUFFERS_QUEUED, &queued);
     if (queued > 0) {
@@ -156,18 +157,42 @@ static void shim_alSourcePlay(void) {
         if (state == AL_STOPPED) __atomic_fetch_add(&g_al_underruns, 1u, __ATOMIC_RELAXED);
     }
     alSourcePlay(src);
+    TM_BLOCKING_END();
     RETC(0);
 }
 static void shim_alSourceStop(void) { alSourceStop((int)ARG(0)); RETC(0); }
 static void shim_alSourceRewind(void) { alSourceRewind((int)ARG(0)); RETC(0); }
 static void shim_alSourcePause(void) { alSourcePause((int)ARG(0)); RETC(0); }
 extern void tm_boost_self_priority(int prio);
-static void shim_alSourceQueueBuffers(void) { tm_boost_self_priority(15); __atomic_fetch_add(&g_al_queue_calls, 1u, __ATOMIC_RELAXED); alSourceQueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
-static void shim_alSourceUnqueueBuffers(void) { tm_boost_self_priority(15); alSourceUnqueueBuffers((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }
+static void shim_alSourceQueueBuffers(void) {
+    tm_boost_self_priority(15);
+    __atomic_fetch_add(&g_al_queue_calls, 1u, __ATOMIC_RELAXED);
+    int src = (int)ARG(0), n = (int)ARG(1); void *bufs = GP(2);
+    TM_BLOCKING_BEGIN();
+    alSourceQueueBuffers(src, n, bufs);
+    TM_BLOCKING_END();
+    RETC(0);
+}
+static void shim_alSourceUnqueueBuffers(void) {
+    tm_boost_self_priority(15);
+    int src = (int)ARG(0), n = (int)ARG(1); void *bufs = GP(2);
+    TM_BLOCKING_BEGIN();
+    alSourceUnqueueBuffers(src, n, bufs);
+    TM_BLOCKING_END();
+    RETC(0);
+}
 static void shim_alGenBuffers(void) { alGenBuffers((int)ARG(0), GP(1)); RETC(0); }
 static void shim_alDeleteBuffers(void) { alDeleteBuffers((int)ARG(0), GP(1)); RETC(0); }
 static void shim_alIsBuffer(void) { RETC(alIsBuffer((int)ARG(0)) ? 1u : 0u); }
-static void shim_alBufferData(void) { tm_boost_self_priority(15); alBufferData((int)ARG(0), (int)ARG(1), GP(2), (int)ARG(3), (int)ARG(4)); RETC(0); }
+static void shim_alBufferData(void) {
+    tm_boost_self_priority(15);
+    int buf = (int)ARG(0), fmt = (int)ARG(1), sz = (int)ARG(3), freq = (int)ARG(4);
+    void *data = GP(2);
+    TM_BLOCKING_BEGIN();
+    alBufferData(buf, fmt, data, sz, freq);
+    TM_BLOCKING_END();
+    RETC(0);
+}
 static void shim_alBufferf(void) { alBufferf((int)ARG(0), (int)ARG(1), ARGF(2)); RETC(0); }
 static void shim_alBuffer3f(void) { alBuffer3f((int)ARG(0), (int)ARG(1), ARGF(2), ARGF(3), ARGF(4)); RETC(0); }
 static void shim_alBufferfv(void) { alBufferfv((int)ARG(0), (int)ARG(1), GP(2)); RETC(0); }

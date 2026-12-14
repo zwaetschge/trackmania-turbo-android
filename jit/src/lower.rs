@@ -3,14 +3,14 @@
 //! Compiles to native ARM64 on Android and native x86-64 on Linux host.
 
 use crate::cpu::*;
-use crate::decoder::DecodedFunction;
+use crate::decoder::{DecodedFunction, JumpTable32};
 use crate::helpers::{helper_address, HelperId, HELPER_COUNT};
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types;
 use cranelift_codegen::ir::{
-    AbiParam, Block, ExternalName, GlobalValue, GlobalValueData, InstBuilder, MachMemFlags,
-    Signature, UserExternalName, UserFuncName, Value,
+    AbiParam, Block, BlockCall, ExternalName, GlobalValue, GlobalValueData, InstBuilder,
+    JumpTableData, MachMemFlags, Signature, UserExternalName, UserFuncName, Value,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
@@ -110,6 +110,9 @@ struct FunctionUsage {
     has_calls: bool,
     entry_reads_flags: bool,
     entry_kills_arith: bool,
+    has_flag_exit: bool,
+    entry_live_gprs: u8,
+    entry_live_xmms: u8,
 }
 
 fn compute_function_usage(decoded: &DecodedFunction) -> FunctionUsage {
@@ -123,7 +126,7 @@ fn compute_function_usage(decoded: &DecodedFunction) -> FunctionUsage {
     let mut uses_df = false;
     let mut has_calls = false;
 
-    for ins in decoded.instructions.values() {
+    for (&pc, ins) in &decoded.instructions {
         let info = factory.info(ins);
         for ur in info.used_registers() {
             if let Some((idx, _, _)) = gpr_info(ur.register()) {
@@ -280,8 +283,11 @@ fn compute_function_usage(decoded: &DecodedFunction) -> FunctionUsage {
         {
             writes_flags = true;
         }
-        // External indirect branches may jump into a block that expects flags.
-        if matches!(ins.flow_control(), FlowControl::IndirectBranch) {
+        // Only unresolved external indirect branches may jump into a block expecting flags;
+        // resolved in-function switch jump tables are lowered directly via `br_table`.
+        if matches!(ins.flow_control(), FlowControl::IndirectBranch)
+            && !decoded.jump_tables.contains_key(&pc)
+        {
             uses_flags = true;
             writes_flags = true;
         }
@@ -298,12 +304,17 @@ fn compute_function_usage(decoded: &DecodedFunction) -> FunctionUsage {
         has_calls,
         entry_reads_flags: true,
         entry_kills_arith: false,
+        has_flag_exit: true,
+        entry_live_gprs: used_gprs,
+        entry_live_xmms: used_xmms,
     }
 }
 
 /// Backward dataflow liveness analysis for arithmetic flags (`CF|PF|AF|ZF|SF|OF`).
-/// Returns `(live_after_per_pc, entry_live_in, entry_block_kills_all_arith)`.
-fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, bool) {
+/// Win32 x86 ABI treats arithmetic flags as DEAD at `RET`/`RETF`, while external tail jumps
+/// and unresolved indirect branches conservatively treat flags as live.
+/// Returns `(live_after_per_pc, entry_live_in, entry_block_kills_all_arith, any_flag_exit)`.
+fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, bool, bool) {
     // Build per-block instruction lists and successors.
     let mut starts: Vec<u32> = decoded
         .block_starts
@@ -317,14 +328,15 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
     struct BlkInfo {
         pcs: Vec<u32>,
         succs: Vec<u32>,
-        exits_fn: bool,
+        exits_with_live_flags: bool,
     }
 
+    let mut any_flag_exit = false;
     let mut blks: HashMap<u32, BlkInfo> = HashMap::with_capacity(starts.len());
     for &st in &starts {
         let mut pcs = Vec::new();
         let mut succs = Vec::new();
-        let mut exits_fn = false;
+        let mut exits_with_live_flags = false;
         let mut pc = st;
         while let Some(ins) = decoded.instructions.get(&pc) {
             if pc != st && start_set.contains(&pc) {
@@ -337,7 +349,7 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
                 FlowControl::Next | FlowControl::XbeginXabortXend => {
                     pc = next_pc;
                     if !decoded.instructions.contains_key(&pc) {
-                        exits_fn = true;
+                        exits_with_live_flags = true;
                         break;
                     }
                 }
@@ -349,10 +361,10 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
                         if start_set.contains(&t) {
                             succs.push(t);
                         } else {
-                            exits_fn = true;
+                            exits_with_live_flags = true;
                         }
                     } else {
-                        exits_fn = true;
+                        exits_with_live_flags = true;
                     }
                     break;
                 }
@@ -361,12 +373,27 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
                     if start_set.contains(&t) {
                         succs.push(t);
                     } else {
-                        exits_fn = true;
+                        exits_with_live_flags = true;
                     }
                     if start_set.contains(&next_pc) {
                         succs.push(next_pc);
                     } else {
-                        exits_fn = true;
+                        exits_with_live_flags = true;
+                    }
+                    break;
+                }
+                FlowControl::IndirectBranch => {
+                    if let Some(jt) = decoded.jump_tables.get(&pc) {
+                        for &t in &jt.targets {
+                            if start_set.contains(&t) {
+                                succs.push(t);
+                            } else {
+                                exits_with_live_flags = true;
+                            }
+                        }
+                        // Fallback out-of-range tail exit is cold; keep conservative if needed.
+                    } else {
+                        exits_with_live_flags = true;
                     }
                     break;
                 }
@@ -374,17 +401,25 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
                     if start_set.contains(&next_pc) {
                         succs.push(next_pc);
                     } else {
-                        exits_fn = true;
+                        exits_with_live_flags = true;
                     }
                     break;
                 }
+                FlowControl::Return => {
+                    // Conservative for MSVC /LTCG x86-32 helpers that return boolean conditions in EFLAGS.
+                    exits_with_live_flags = true;
+                    break;
+                }
                 _ => {
-                    exits_fn = true;
+                    exits_with_live_flags = true;
                     break;
                 }
             }
         }
-        blks.insert(st, BlkInfo { pcs, succs, exits_fn });
+        if exits_with_live_flags {
+            any_flag_exit = true;
+        }
+        blks.insert(st, BlkInfo { pcs, succs, exits_with_live_flags });
     }
 
     let ins_read = |ins: &Instruction| -> u32 {
@@ -425,7 +460,7 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
         iter += 1;
         for &st in starts.iter().rev() {
             let info = &blks[&st];
-            let mut out = if info.exits_fn { ALL_ARITH_FLAGS } else { 0 };
+            let mut out = if info.exits_with_live_flags { ALL_ARITH_FLAGS } else { 0 };
             for &s in &info.succs {
                 out |= live_in.get(&s).copied().unwrap_or(ALL_ARITH_FLAGS);
             }
@@ -468,7 +503,544 @@ fn compute_live_flags(decoded: &DecodedFunction) -> (HashMap<u32, u32>, u32, boo
         }
     }
     let entry_kills_arith = (entry_killed & ALL_ARITH_FLAGS) == ALL_ARITH_FLAGS;
-    (per_pc, entry_live_in, entry_kills_arith)
+    (per_pc, entry_live_in, entry_kills_arith, any_flag_exit)
+}
+
+/// Forward dirty-register & backward live-register dataflow for GPRs (u8) and XMMs (u8).
+/// Eliminates redundant stores before `CALL`/`RET`/tail-exits (flushing only registers actually
+/// modified since function entry or the previous sync barrier) and eliminates dead loads after
+/// `CALL` (reloading only registers actually read on a path after the call).
+struct RegFlow {
+    dirty_gprs_before: HashMap<u32, u8>,
+    dirty_xmms_before: HashMap<u32, u8>,
+    live_gprs_after: HashMap<u32, u8>,
+    live_xmms_after: HashMap<u32, u8>,
+    entry_live_gprs: u8,
+    entry_live_xmms: u8,
+}
+
+/// Returns `(gpr_barrier, xmm_barrier)`: true if `ins` flushes dirty regs to `RecompCpu` and
+/// reloads live regs from `RecompCpu`. Crucially, `call $+5` (PIC push-next-pc idiom) does NOT
+/// flush/reload, and `fxsave`/`fxrstor` only flush/reload XMMs (NOT GPRs!).
+fn reg_sync_barriers(ins: &Instruction) -> (bool, bool) {
+    let m = ins.mnemonic();
+    if m == Mnemonic::Call {
+        if matches!(ins.op0_kind(), OpKind::NearBranch32 | OpKind::NearBranch16)
+            && ins.near_branch_target() as u32 == ins.next_ip() as u32
+        {
+            return (false, false);
+        }
+        return (true, true);
+    }
+    if matches!(m, Mnemonic::Cpuid | Mnemonic::Cmpxchg8b) {
+        return (true, true);
+    }
+    if matches!(m, Mnemonic::Fxsave | Mnemonic::Fxrstor) {
+        return (false, true);
+    }
+    if matches!(
+        m,
+        Mnemonic::Movsb
+            | Mnemonic::Movsw
+            | Mnemonic::Movsd
+            | Mnemonic::Stosb
+            | Mnemonic::Stosw
+            | Mnemonic::Stosd
+            | Mnemonic::Lodsb
+            | Mnemonic::Lodsw
+            | Mnemonic::Lodsd
+            | Mnemonic::Cmpsb
+            | Mnemonic::Cmpsw
+            | Mnemonic::Cmpsd
+            | Mnemonic::Scasb
+            | Mnemonic::Scasw
+            | Mnemonic::Scasd
+    ) {
+        let is_sse = (ins.op_count() >= 1 && ins.op0_kind() == OpKind::Register)
+            || (ins.op_count() >= 2 && ins.op1_kind() == OpKind::Register);
+        return (!is_sse, !is_sse);
+    }
+    (false, false)
+}
+
+/// Compute `(read_gprs, write_gprs, kill_full_gprs, read_xmms, write_xmms, kill_full_xmms)` for `ins`.
+fn ins_reg_rw(factory: &mut InstructionInfoFactory, ins: &Instruction) -> (u8, u8, u8, u8, u8, u8) {
+    let mut rg = 0u8;
+    let mut wg = 0u8;
+    let mut kg = 0u8;
+    let mut rx = 0u8;
+    let mut wx = 0u8;
+    let mut kx = 0u8;
+
+    let info = factory.info(ins);
+    for ur in info.used_registers() {
+        if let Some((idx, width, _)) = gpr_info(ur.register()) {
+            let bit = 1u8 << idx;
+            match ur.access() {
+                OpAccess::Read | OpAccess::CondRead => rg |= bit,
+                OpAccess::Write => {
+                    wg |= bit;
+                    if width == 4 {
+                        kg |= bit;
+                    } else {
+                        rg |= bit; // partial 8/16-bit write preserves upper bits
+                    }
+                }
+                OpAccess::CondWrite => {
+                    wg |= bit;
+                    rg |= bit;
+                }
+                OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+                    rg |= bit;
+                    wg |= bit;
+                }
+                _ => {}
+            }
+        } else if let Some(idx) = crate::lower_fp::xmm_index(ur.register()) {
+            let bit = 1u8 << idx;
+            match ur.access() {
+                OpAccess::Read | OpAccess::CondRead => rx |= bit,
+                OpAccess::Write => {
+                    wx |= bit;
+                    // Conservative: only full 128-bit overwrite kills prior XMM lanes cleanly
+                    if matches!(
+                        ins.mnemonic(),
+                        Mnemonic::Movaps
+                            | Mnemonic::Movups
+                            | Mnemonic::Movapd
+                            | Mnemonic::Movupd
+                            | Mnemonic::Movdqa
+                            | Mnemonic::Movdqu
+                            | Mnemonic::Movd
+                            | Mnemonic::Movq
+                            | Mnemonic::Pshufd
+                    ) {
+                        kx |= bit;
+                    } else {
+                        rx |= bit;
+                    }
+                }
+                OpAccess::CondWrite | OpAccess::ReadWrite | OpAccess::ReadCondWrite => {
+                    rx |= bit;
+                    wx |= bit;
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some((idx, _, _)) = gpr_info(ins.memory_base()) {
+        rg |= 1u8 << idx;
+    }
+    if let Some((idx, _, _)) = gpr_info(ins.memory_index()) {
+        rg |= 1u8 << idx;
+    }
+    let m = ins.mnemonic();
+    // Self-xor idiom `xor r, r` / `sub r, r` / `xorps x, x` / `pxor x, x`: kills register without reading it!
+    if matches!(m, Mnemonic::Xor | Mnemonic::Sub)
+        && ins.op_count() == 2
+        && ins.op0_kind() == OpKind::Register
+        && ins.op1_kind() == OpKind::Register
+        && ins.op0_register() == ins.op1_register()
+    {
+        if let Some((idx, 4, false)) = gpr_info(ins.op0_register()) {
+            let bit = 1u8 << idx;
+            rg &= !bit;
+            wg |= bit;
+            kg |= bit;
+        }
+    }
+    if matches!(m, Mnemonic::Xorps | Mnemonic::Xorpd | Mnemonic::Pxor)
+        && ins.op_count() == 2
+        && ins.op0_kind() == OpKind::Register
+        && ins.op1_kind() == OpKind::Register
+        && ins.op0_register() == ins.op1_register()
+    {
+        if let Some(idx) = crate::lower_fp::xmm_index(ins.op0_register()) {
+            let bit = 1u8 << idx;
+            rx &= !bit;
+            wx |= bit;
+            kx |= bit;
+        }
+    }
+    match m {
+        Mnemonic::Call | Mnemonic::Ret | Mnemonic::Retf | Mnemonic::Push | Mnemonic::Pop
+        | Mnemonic::Pushfd | Mnemonic::Popfd | Mnemonic::Pushf | Mnemonic::Popf => {
+            rg |= 1 << 4;
+            wg |= 1 << 4;
+        }
+        Mnemonic::Pushad | Mnemonic::Pusha => {
+            rg = 0xFF;
+            wg |= 1 << 4;
+        }
+        Mnemonic::Popad | Mnemonic::Popa => {
+            rg |= 1 << 4;
+            wg = 0xFF;
+            kg = 0xFF;
+        }
+        Mnemonic::Leave | Mnemonic::Enter => {
+            rg |= (1 << 4) | (1 << 5);
+            wg |= (1 << 4) | (1 << 5);
+        }
+        Mnemonic::Mul | Mnemonic::Imul | Mnemonic::Div | Mnemonic::Idiv => {
+            if ins.op_count() == 1 {
+                rg |= (1 << 0) | (1 << 2);
+                wg |= (1 << 0) | (1 << 2);
+            }
+        }
+        Mnemonic::Rdtsc | Mnemonic::Rdtscp => {
+            wg |= (1 << 0) | (1 << 2);
+            kg |= (1 << 0) | (1 << 2);
+        }
+        Mnemonic::Cpuid => {
+            rg |= 0x0F;
+            wg |= 0x0F;
+        }
+        Mnemonic::Cmpxchg => {
+            rg |= 1 << 0;
+            wg |= 1 << 0;
+        }
+        Mnemonic::Cmpxchg8b => {
+            rg |= 0x0F;
+            wg |= (1 << 0) | (1 << 2);
+        }
+        Mnemonic::Fxsave | Mnemonic::Fxrstor => {
+            rx = 0xFF;
+            wx = 0xFF;
+        }
+        _ => {}
+    }
+    (rg, wg, kg, rx, wx, kx)
+}
+
+fn compute_reg_flow(
+    decoded: &DecodedFunction,
+    usage: &FunctionUsage,
+    hook_vas: &std::collections::HashSet<u32>,
+) -> RegFlow {
+    let mut starts: Vec<u32> = decoded
+        .block_starts
+        .iter()
+        .copied()
+        .filter(|pc| decoded.instructions.contains_key(pc))
+        .collect();
+    starts.sort_unstable();
+    let start_set: std::collections::HashSet<u32> = starts.iter().copied().collect();
+
+    struct Blk {
+        pcs: Vec<u32>,
+        succs: Vec<u32>,
+        preds: Vec<u32>,
+        has_tail_exit: bool,
+    }
+
+    let mut blks: HashMap<u32, Blk> = HashMap::with_capacity(starts.len());
+    for &st in &starts {
+        let mut pcs = Vec::new();
+        let mut succs = Vec::new();
+        let mut has_tail_exit = false;
+        let mut pc = st;
+        while let Some(ins) = decoded.instructions.get(&pc) {
+            if pc != st && start_set.contains(&pc) {
+                succs.push(pc);
+                break;
+            }
+            pcs.push(pc);
+            let next_pc = ins.next_ip() as u32;
+            match ins.flow_control() {
+                FlowControl::Next | FlowControl::XbeginXabortXend => {
+                    pc = next_pc;
+                    if !decoded.instructions.contains_key(&pc) {
+                        has_tail_exit = true;
+                        break;
+                    }
+                }
+                FlowControl::UnconditionalBranch => {
+                    if ins.op_count() == 1
+                        && matches!(ins.op0_kind(), OpKind::NearBranch32 | OpKind::NearBranch16)
+                    {
+                        let t = ins.near_branch_target() as u32;
+                        if start_set.contains(&t) {
+                            succs.push(t);
+                        } else {
+                            has_tail_exit = true;
+                        }
+                    } else {
+                        has_tail_exit = true;
+                    }
+                    break;
+                }
+                FlowControl::ConditionalBranch => {
+                    let t = ins.near_branch_target() as u32;
+                    if start_set.contains(&t) {
+                        succs.push(t);
+                    } else {
+                        has_tail_exit = true;
+                    }
+                    if start_set.contains(&next_pc) {
+                        succs.push(next_pc);
+                    } else {
+                        has_tail_exit = true;
+                    }
+                    break;
+                }
+                FlowControl::IndirectBranch => {
+                    if let Some(jt) = decoded.jump_tables.get(&pc) {
+                        for &t in &jt.targets {
+                            if start_set.contains(&t) {
+                                succs.push(t);
+                            }
+                        }
+                    }
+                    // Unresolved indirect jump OR resolved JumpTable32 out-of-bounds fallback calls emit_tail.
+                    has_tail_exit = true;
+                    break;
+                }
+                FlowControl::Call | FlowControl::IndirectCall => {
+                    if start_set.contains(&next_pc) {
+                        succs.push(next_pc);
+                    } else {
+                        has_tail_exit = true;
+                    }
+                    break;
+                }
+                FlowControl::Return => {
+                    has_tail_exit = true;
+                    break;
+                }
+                _ => {
+                    has_tail_exit = true;
+                    break;
+                }
+            }
+        }
+        blks.insert(st, Blk { pcs, succs, preds: Vec::new(), has_tail_exit });
+    }
+    let edges: Vec<(u32, u32)> = blks
+        .iter()
+        .flat_map(|(&u, b)| b.succs.iter().map(move |&v| (u, v)))
+        .collect();
+    for (u, v) in edges {
+        if let Some(b) = blks.get_mut(&v) {
+            b.preds.push(u);
+        }
+    }
+
+    let mut factory = InstructionInfoFactory::new();
+    let mut rw_map: HashMap<u32, (u8, u8, u8, u8, u8, u8, bool, bool, bool)> =
+        HashMap::with_capacity(decoded.instructions.len());
+    for (&pc, ins) in &decoded.instructions {
+        let (rg, wg, kg, rx, wx, kx) = ins_reg_rw(&mut factory, ins);
+        let (gbar, xbar) = reg_sync_barriers(ins);
+        let is_hook = hook_vas.contains(&pc);
+        // `Call` and `Ret`/`Retf` update ESP (`push32`/`pop32`) BEFORE flushing to RecompCpu.
+        let mutates_esp_before_flush =
+            matches!(ins.mnemonic(), Mnemonic::Call | Mnemonic::Ret | Mnemonic::Retf);
+        rw_map.insert(
+            pc,
+            (rg, wg, kg, rx, wx, kx, gbar || is_hook, xbar || is_hook, mutates_esp_before_flush),
+        );
+    }
+
+    // 1. Forward dirty analysis (resets to 0 after each GPR/XMM sync barrier because barrier flushes dirty!).
+    let mut dirty_in: HashMap<u32, (u8, u8)> = HashMap::with_capacity(starts.len());
+    let mut dirty_out: HashMap<u32, (u8, u8)> = HashMap::with_capacity(starts.len());
+    for &st in &starts {
+        dirty_in.insert(st, (0, 0));
+        dirty_out.insert(st, (0, 0));
+    }
+    let mut changed = true;
+    let mut iter = 0;
+    while changed && iter < 64 {
+        changed = false;
+        iter += 1;
+        for &st in &starts {
+            let blk = &blks[&st];
+            let mut dg = 0u8;
+            let mut dx = 0u8;
+            for &p in &blk.preds {
+                let (pg, px) = dirty_out[&p];
+                dg |= pg;
+                dx |= px;
+            }
+            let in_pair = (dg, dx);
+            for &pc in &blk.pcs {
+                let (_, wg, _, _, wx, _, gbar, xbar, _) = rw_map[&pc];
+                if gbar {
+                    dg = 0;
+                } else {
+                    dg |= wg;
+                }
+                if xbar {
+                    dx = 0;
+                } else {
+                    dx |= wx;
+                }
+            }
+            let out_pair = (dg, dx);
+            if dirty_in[&st] != in_pair || dirty_out[&st] != out_pair {
+                dirty_in.insert(st, in_pair);
+                dirty_out.insert(st, out_pair);
+                changed = true;
+            }
+        }
+    }
+
+    let mut dirty_gprs_before = HashMap::with_capacity(decoded.instructions.len());
+    let mut dirty_xmms_before = HashMap::with_capacity(decoded.instructions.len());
+    for &st in &starts {
+        let blk = &blks[&st];
+        let (mut dg, mut dx) = dirty_in[&st];
+        for &pc in &blk.pcs {
+            let (_, wg, _, _, wx, _, gbar, xbar, esp_pre) = rw_map[&pc];
+            let dg_pre = if esp_pre { dg | wg } else { dg };
+            dirty_gprs_before.insert(pc, dg_pre & usage.written_gprs);
+            dirty_xmms_before.insert(pc, dx & usage.written_xmms);
+            if gbar {
+                dg = 0;
+            } else {
+                dg |= wg;
+            }
+            if xbar {
+                dx = 0;
+            } else {
+                dx |= wx;
+            }
+        }
+    }
+
+    // 2. Backward liveness analysis: which GPRs/XMMs are read BEFORE being overwritten or hitting
+    //    a barrier (or needed by a flush at a barrier/exit!).
+    //    Crucially, if a register is dirty at an exit/barrier, its SSA value IS read by the flush!
+    let mut live_in: HashMap<u32, (u8, u8)> = HashMap::with_capacity(starts.len());
+    let mut live_out: HashMap<u32, (u8, u8)> = HashMap::with_capacity(starts.len());
+    for &st in &starts {
+        live_in.insert(st, (0, 0));
+        live_out.insert(st, (0, 0));
+    }
+    let mut changed = true;
+    let mut iter = 0;
+    while changed && iter < 64 {
+        changed = false;
+        iter += 1;
+        for &st in starts.iter().rev() {
+            let blk = &blks[&st];
+            let mut lg = 0u8;
+            let mut lx = 0u8;
+            for &s in &blk.succs {
+                let (sg, sx) = live_in[&s];
+                lg |= sg;
+                lx |= sx;
+            }
+            if blk.has_tail_exit {
+                let (dg_end, dx_end) = dirty_out[&st];
+                lg |= dg_end & usage.written_gprs;
+                lx |= dx_end & usage.written_xmms;
+            }
+            let out_pair = (lg, lx);
+            for (idx_rev, &pc) in blk.pcs.iter().rev().enumerate() {
+                let (rg, _, kg, rx, _, kx, gbar, xbar, _) = rw_map[&pc];
+                if hook_vas.contains(&pc) {
+                    lg = usage.used_gprs;
+                    lx = usage.used_xmms;
+                } else {
+                    if gbar {
+                        let dg = dirty_gprs_before[&pc];
+                        lg = (dg | rg) & usage.used_gprs;
+                    } else {
+                        if idx_rev == 0 && blk.has_tail_exit {
+                            lg |= dirty_gprs_before[&pc];
+                        }
+                        lg = (lg & !kg) | rg;
+                    }
+                    if xbar {
+                        let dx = dirty_xmms_before[&pc];
+                        lx = (dx | rx) & usage.used_xmms;
+                    } else {
+                        if idx_rev == 0 && blk.has_tail_exit {
+                            lx |= dirty_xmms_before[&pc];
+                        }
+                        lx = (lx & !kx) | rx;
+                    }
+                }
+            }
+            let in_pair = (lg & usage.used_gprs, lx & usage.used_xmms);
+            if live_out[&st] != out_pair || live_in[&st] != in_pair {
+                live_out.insert(st, out_pair);
+                live_in.insert(st, in_pair);
+                changed = true;
+            }
+        }
+    }
+
+    let mut live_gprs_after = HashMap::with_capacity(decoded.instructions.len());
+    let mut live_xmms_after = HashMap::with_capacity(decoded.instructions.len());
+    for &st in &starts {
+        let blk = &blks[&st];
+        let (mut lg, mut lx) = live_out[&st];
+        for (idx_rev, &pc) in blk.pcs.iter().rev().enumerate() {
+            live_gprs_after.insert(pc, lg & usage.used_gprs);
+            live_xmms_after.insert(pc, lx & usage.used_xmms);
+            let (rg, _, kg, rx, _, kx, gbar, xbar, _) = rw_map[&pc];
+            if hook_vas.contains(&pc) {
+                lg = usage.used_gprs;
+                lx = usage.used_xmms;
+            } else {
+                if gbar {
+                    let dg = dirty_gprs_before[&pc];
+                    lg = (dg | rg) & usage.used_gprs;
+                } else {
+                    if idx_rev == 0 && blk.has_tail_exit {
+                        lg |= dirty_gprs_before[&pc];
+                    }
+                    lg = (lg & !kg) | rg;
+                }
+                if xbar {
+                    let dx = dirty_xmms_before[&pc];
+                    lx = (dx | rx) & usage.used_xmms;
+                } else {
+                    if idx_rev == 0 && blk.has_tail_exit {
+                        lx |= dirty_xmms_before[&pc];
+                    }
+                    lx = (lx & !kx) | rx;
+                }
+            }
+        }
+    }
+
+    let (entry_live_gprs, entry_live_xmms) = live_in
+        .get(&decoded.entry)
+        .copied()
+        .unwrap_or((usage.used_gprs, usage.used_xmms));
+
+    RegFlow {
+        dirty_gprs_before,
+        dirty_xmms_before,
+        live_gprs_after,
+        live_xmms_after,
+        entry_live_gprs,
+        entry_live_xmms,
+    }
+}
+
+/// True if `eval_cc_bool(cc)` directly fuses with `prod`'s `LastCmp` without reading any flag vars.
+fn fused_cmp_supports_cc(prod: Mnemonic, cc: u8) -> bool {
+    match prod {
+        Mnemonic::Cmp | Mnemonic::Sub => matches!(cc, 2..=7 | 12..=15),
+        Mnemonic::Test | Mnemonic::And | Mnemonic::Or | Mnemonic::Xor => {
+            matches!(cc, 4..=9 | 12..=15)
+        }
+        Mnemonic::Ucomiss
+        | Mnemonic::Comiss
+        | Mnemonic::Ucomisd
+        | Mnemonic::Comisd
+        | Mnemonic::Fcomi
+        | Mnemonic::Fcomip
+        | Mnemonic::Fucomi
+        | Mnemonic::Fucomip => {
+            matches!(cc, 2..=7 | 10 | 11)
+        }
+        _ => false,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -497,7 +1069,12 @@ pub(crate) struct Lowerer<'a, 'b> {
     pub(crate) af: Variable,
     pub(crate) df: Variable,
     pub(crate) blocks: HashMap<u32, Block>,
+    pub(crate) jump_tables: &'a HashMap<u32, JumpTable32>,
     pub(crate) cur_live_flags: u32,
+    pub(crate) cur_dirty_gprs: u8,
+    pub(crate) cur_dirty_xmms: u8,
+    pub(crate) cur_live_gprs: u8,
+    pub(crate) cur_live_xmms: u8,
     usage: FunctionUsage,
     helper_gvs: [Option<GlobalValue>; HELPER_COUNT],
     pub(crate) sig_call_guest: cranelift_codegen::ir::SigRef,
@@ -536,7 +1113,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     fn load_state_from_cpu(&mut self) {
         let zero = self.b.ins().iconst(types::I32, 0);
         for i in 0..8 {
-            if (self.usage.used_gprs & (1 << i)) != 0 {
+            if (self.usage.entry_live_gprs & (1 << i)) != 0 {
                 let v = self.b.ins().load(types::I32, mf_trusted(), self.cpu, GPR_OFFSETS[i]);
                 self.b.def_var(self.regs[i], v);
             } else {
@@ -547,7 +1124,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
             let z8 = self.b.ins().iconst(types::I8, 0);
             let zvec = self.b.ins().splat(types::I8X16, z8);
             for i in 0..8 {
-                if (self.usage.used_xmms & (1 << i)) != 0 {
+                if (self.usage.entry_live_xmms & (1 << i)) != 0 {
                     let v = self.b.ins().load(types::I8X16, mf_xmm(), self.cpu, OFF_XMM + (i as i32) * 16);
                     self.b.def_var(self.xmms[i], v);
                 } else {
@@ -561,7 +1138,7 @@ impl<'a, 'b> Lowerer<'a, 'b> {
         }
         let need_entry_flags = self.usage.entry_reads_flags
             || self.usage.uses_df
-            || (self.usage.writes_flags && !self.usage.entry_kills_arith);
+            || (self.usage.has_flag_exit && self.usage.writes_flags && !self.usage.entry_kills_arith);
         if need_entry_flags {
             self.reload_eflags_from_cpu();
         } else {
@@ -576,11 +1153,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     pub(crate) fn flush_xmms_to_cpu(&mut self) {
-        if self.usage.written_xmms == 0 {
+        let mask = self.usage.written_xmms & self.cur_dirty_xmms;
+        if mask == 0 {
             return;
         }
         for i in 0..8 {
-            if (self.usage.written_xmms & (1 << i)) != 0 {
+            if (mask & (1 << i)) != 0 {
                 let v = self.b.use_var(self.xmms[i]);
                 self.b.ins().store(mf_xmm(), v, self.cpu, OFF_XMM + (i as i32) * 16);
             }
@@ -588,11 +1166,12 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     pub(crate) fn reload_xmms_from_cpu(&mut self) {
-        if self.usage.used_xmms == 0 {
+        let mask = self.usage.used_xmms & self.cur_live_xmms;
+        if mask == 0 {
             return;
         }
         for i in 0..8 {
-            if (self.usage.used_xmms & (1 << i)) != 0 {
+            if (mask & (1 << i)) != 0 {
                 let v = self.b.ins().load(types::I8X16, mf_xmm(), self.cpu, OFF_XMM + (i as i32) * 16);
                 self.b.def_var(self.xmms[i], v);
             }
@@ -600,8 +1179,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn flush_state_to_cpu(&mut self, flush_arith_flags: bool) {
+        let gmask = self.usage.written_gprs & self.cur_dirty_gprs;
         for i in 0..8 {
-            if (self.usage.written_gprs & (1 << i)) != 0 {
+            if (gmask & (1 << i)) != 0 {
                 let v = self.b.use_var(self.regs[i]);
                 self.b.ins().store(mf_trusted(), v, self.cpu, GPR_OFFSETS[i]);
             }
@@ -613,8 +1193,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn flush_all_touched_to_cpu(&mut self) {
+        let gmask = self.usage.written_gprs & self.cur_dirty_gprs;
         for i in 0..8 {
-            if (self.usage.written_gprs & (1 << i)) != 0 {
+            if (gmask & (1 << i)) != 0 {
                 let v = self.b.use_var(self.regs[i]);
                 self.b.ins().store(mf_trusted(), v, self.cpu, GPR_OFFSETS[i]);
             }
@@ -626,8 +1207,9 @@ impl<'a, 'b> Lowerer<'a, 'b> {
     }
 
     fn reload_all_touched_from_cpu(&mut self) {
+        let gmask = self.usage.used_gprs & self.cur_live_gprs;
         for i in 0..8 {
-            if (self.usage.used_gprs & (1 << i)) != 0 {
+            if (gmask & (1 << i)) != 0 {
                 let v = self.b.ins().load(types::I32, mf_trusted(), self.cpu, GPR_OFFSETS[i]);
                 self.b.def_var(self.regs[i], v);
             }
@@ -2006,6 +2588,35 @@ impl<'a, 'b> Lowerer<'a, 'b> {
                     self.emit_tail(tv);
                     return Ok(true);
                 }
+                if let Some(jt) = self.jump_tables.get(&pc).cloned() {
+                    let all_present = jt.targets.iter().all(|t| self.blocks.contains_key(t));
+                    if all_present && !jt.targets.is_empty() {
+                        let idx = self.read_reg(jt.index_reg);
+                        let fallback_blk = self.b.create_block();
+                        let default_call =
+                            BlockCall::new(fallback_blk, core::iter::empty(), &mut self.b.func.dfg.value_lists);
+                        let mut target_calls = Vec::with_capacity(jt.targets.len());
+                        for &t in &jt.targets {
+                            let blk = self.blocks[&t];
+                            target_calls.push(BlockCall::new(
+                                blk,
+                                core::iter::empty(),
+                                &mut self.b.func.dfg.value_lists,
+                            ));
+                        }
+                        let jtd = self
+                            .b
+                            .create_jump_table(JumpTableData::new(default_call, &target_calls));
+                        self.b.ins().br_table(idx, jtd);
+
+                        // Out-of-bounds fallback (soundness guard): compute original memory target & tail-dispatch.
+                        self.b.switch_to_block(fallback_blk);
+                        self.b.seal_block(fallback_blk);
+                        let tv = self.read_op32(ins, 0);
+                        self.emit_tail(tv);
+                        return Ok(true);
+                    }
+                }
                 let tv = self.read_op32(ins, 0);
                 self.emit_tail(tv);
                 Ok(true)
@@ -2646,9 +3257,13 @@ pub fn compile_function_for_isa(
     hook_vas: &std::collections::HashSet<u32>,
 ) -> Result<CompiledCode, String> {
     let mut usage = compute_function_usage(decoded);
-    let (live_flags, entry_live_in, entry_kills_arith) = compute_live_flags(decoded);
+    let (live_flags, entry_live_in, entry_kills_arith, any_flag_exit) = compute_live_flags(decoded);
     usage.entry_reads_flags = entry_live_in != 0;
     usage.entry_kills_arith = entry_kills_arith;
+    usage.has_flag_exit = any_flag_exit || !hook_vas.is_empty();
+    let reg_flow = compute_reg_flow(decoded, &usage, hook_vas);
+    usage.entry_live_gprs = reg_flow.entry_live_gprs;
+    usage.entry_live_xmms = reg_flow.entry_live_xmms;
 
     let mut ctx = Context::new();
     ctx.func.name = UserFuncName::user(0, decoded.entry);
@@ -2732,7 +3347,12 @@ pub fn compile_function_for_isa(
             af,
             df,
             blocks,
+            jump_tables: &decoded.jump_tables,
             cur_live_flags: ALL_ARITH_FLAGS,
+            cur_dirty_gprs: usage.written_gprs,
+            cur_dirty_xmms: usage.written_xmms,
+            cur_live_gprs: usage.used_gprs,
+            cur_live_xmms: usage.used_xmms,
             usage,
             helper_gvs: [None; HELPER_COUNT],
             sig_call_guest,
@@ -2771,7 +3391,29 @@ pub fn compile_function_for_isa(
                     terminated = true;
                     break;
                 }
+                lower.cur_dirty_gprs = reg_flow
+                    .dirty_gprs_before
+                    .get(&pc)
+                    .copied()
+                    .unwrap_or(usage.written_gprs);
+                lower.cur_dirty_xmms = reg_flow
+                    .dirty_xmms_before
+                    .get(&pc)
+                    .copied()
+                    .unwrap_or(usage.written_xmms);
+                lower.cur_live_gprs = reg_flow
+                    .live_gprs_after
+                    .get(&pc)
+                    .copied()
+                    .unwrap_or(usage.used_gprs);
+                lower.cur_live_xmms = reg_flow
+                    .live_xmms_after
+                    .get(&pc)
+                    .copied()
+                    .unwrap_or(usage.used_xmms);
                 if !hook_vas.is_empty() && hook_vas.contains(&pc) {
+                    lower.cur_dirty_gprs = usage.written_gprs;
+                    lower.cur_dirty_xmms = usage.written_xmms;
                     lower.flush_state_to_cpu(true);
                     let gv = lower.helper_gv(HelperId::HookCheck);
                     let fptr = lower.b.ins().symbol_value(types::I64, gv);
@@ -2781,10 +3423,33 @@ pub fn compile_function_for_isa(
                     let sref = lower.b.import_signature(sig);
                     let pc_v = lower.b.ins().iconst(types::I32, pc as i64);
                     lower.b.ins().call_indirect(sref, fptr, &[lower.cpu, pc_v]);
+                    lower.cur_live_gprs = usage.used_gprs;
+                    lower.cur_live_xmms = usage.used_xmms;
                     lower.reload_all_touched_from_cpu();
                     lower.reload_eflags_from_cpu();
+                    lower.cur_dirty_gprs = usage.written_gprs;
+                    lower.cur_dirty_xmms = usage.written_xmms;
                 }
-                lower.cur_live_flags = live_flags.get(&pc).copied().unwrap_or(ALL_ARITH_FLAGS);
+                let mut lf = live_flags.get(&pc).copied().unwrap_or(ALL_ARITH_FLAGS);
+                // True CMP/TEST/SUB/AND/OR/XOR/UCOMI* + Jcc/SETcc/CMOVcc fusion:
+                // if the immediately following instruction in this same basic block consumes
+                // `LastCmp` directly and arithmetic flags are dead right after it, skip all
+                // individual flag-bit materialization!
+                if lf != 0 {
+                    let npc = ins.next_ip() as u32;
+                    if !lower.blocks.contains_key(&npc) && !hook_vas.contains(&npc) {
+                        if let Some(nins) = decoded.instructions.get(&npc) {
+                            if let Some(cc) = Lowerer::mnemonic_cc(nins.mnemonic()) {
+                                if fused_cmp_supports_cc(ins.mnemonic(), cc)
+                                    && live_flags.get(&npc).copied().unwrap_or(ALL_ARITH_FLAGS) == 0
+                                {
+                                    lf = 0;
+                                }
+                            }
+                        }
+                    }
+                }
+                lower.cur_live_flags = lf;
                 let ended = lower.lower_insn(ins)?;
                 if ended {
                     terminated = true;
@@ -2794,6 +3459,8 @@ pub fn compile_function_for_isa(
             }
 
             if !terminated {
+                lower.cur_dirty_gprs = usage.written_gprs;
+                lower.cur_dirty_xmms = usage.written_xmms;
                 let tv = lower.b.ins().iconst(types::I32, pc as i64);
                 lower.emit_tail(tv);
             }
@@ -2859,6 +3526,7 @@ mod tests {
             size: img.len(),
             code_lo: 0x0040_1000,
             code_hi: 0x0040_1000 + code.len() as u32,
+            ro_ranges: vec![(0x0040_1000, 0x0040_2000)],
         };
         (img, pe)
     }
@@ -2873,10 +3541,11 @@ mod tests {
             0xC3,                   // ret
         ];
         let (_img, pe) = make_code_pe(code);
+        let empty_hooks = std::collections::HashSet::new();
         let dec = crate::decoder::decode_function(&pe, 0x0040_1000, |_| false).unwrap();
-        let host_c = compile_function(&dec).unwrap();
+        let host_c = compile_function(&dec, &empty_hooks).unwrap();
         assert!(!host_c.bytes.is_empty());
-        let arm_c = compile_function_for_isa(&dec, aarch64_android_isa()).unwrap();
+        let arm_c = compile_function_for_isa(&dec, aarch64_android_isa(), &empty_hooks).unwrap();
         assert!(!arm_c.bytes.is_empty());
         assert_eq!(arm_c.bytes.len() % 4, 0);
     }
@@ -2892,13 +3561,52 @@ mod tests {
             0xD9, 0x18,             // fstp dword ptr [eax]
             0xC3,                   // ret
         ];
+        let empty_hooks = std::collections::HashSet::new();
         let (_img, pe) = make_code_pe(code);
         let dec = crate::decoder::decode_function(&pe, 0x0040_1000, |_| false).unwrap();
-        let arm_c = compile_function_for_isa(&dec, aarch64_android_isa()).unwrap();
+        let arm_c = compile_function_for_isa(&dec, aarch64_android_isa(), &empty_hooks).unwrap();
         assert!(!arm_c.bytes.is_empty());
         assert_eq!(arm_c.bytes.len() % 4, 0);
         // Must have reloc for X87Op helper
         assert!(!arm_c.relocs.is_empty());
+    }
+
+    #[test]
+    fn compile_jump_table32_and_dead_flags_to_aarch64() {
+        // Switch table at 0x0040_1800 with 3 case arms at 0x0040_1010, 0x0040_1016, 0x0040_101C
+        let mut img = vec![0u8; 0x2000];
+        let code: &[u8] = &[
+            0x83, 0xF8, 0x02,                         // 0x1000: cmp eax, 2
+            0x77, 0x1C,                               // 0x1003: ja 0x1021 (default)
+            0xFF, 0x24, 0x85, 0x00, 0x18, 0x40, 0x00, // 0x1005: jmp dword ptr [0x00401800 + eax*4]
+            0x90, 0x90, 0x90, 0x90,                   // 0x100C..0x100F: padding
+            0xB8, 0x0A, 0x00, 0x00, 0x00, 0xC3,       // 0x1010: mov eax, 10; ret
+            0xB8, 0x14, 0x00, 0x00, 0x00, 0xC3,       // 0x1016: mov eax, 20; ret
+            0xB8, 0x1E, 0x00, 0x00, 0x00,             // 0x101C: mov eax, 30
+            0xC3,                                     // 0x1021: ret
+        ];
+        img[0x1000..0x1000 + code.len()].copy_from_slice(code);
+        for (i, va) in [0x0040_1010u32, 0x0040_1016, 0x0040_101C].iter().enumerate() {
+            img[0x1800 + i * 4..0x1804 + i * 4].copy_from_slice(&va.to_le_bytes());
+        }
+        let pe = MappedPe32 {
+            base: 0x0040_0000,
+            bytes: img.as_ptr(),
+            size: img.len(),
+            code_lo: 0x0040_1000,
+            code_hi: 0x0040_1000 + code.len() as u32,
+            ro_ranges: vec![(0x0040_1000, 0x0040_2000)],
+        };
+        let dec = crate::decoder::decode_function(&pe, 0x0040_1000, |_| false).unwrap();
+        assert_eq!(dec.jump_tables.len(), 1, "expected 1 resolved 32-bit jump table");
+        let jt = &dec.jump_tables[&0x0040_1005];
+        assert_eq!(jt.targets, vec![0x0040_1010, 0x0040_1016, 0x0040_101C]);
+        let empty_hooks = std::collections::HashSet::new();
+        let arm_c = compile_function_for_isa(&dec, aarch64_android_isa(), &empty_hooks).unwrap();
+        assert!(!arm_c.bytes.is_empty());
+        assert_eq!(arm_c.bytes.len() % 4, 0);
+        let host_c = compile_function(&dec, &empty_hooks).unwrap();
+        assert!(!host_c.bytes.is_empty());
     }
 
     /// Optional full-binary ARM64 Cranelift codegen sweep driven by environment variables
@@ -2955,7 +3663,7 @@ mod tests {
                 &exe_pe
             };
             match crate::decoder::decode_function(pe, va, |_| false)
-                .and_then(|d| compile_function_for_isa(&d, isa))
+                .and_then(|d| compile_function_for_isa(&d, isa, &std::collections::HashSet::new()))
             {
                 Ok(c) => {
                     assert_eq!(c.bytes.len() % 4, 0);

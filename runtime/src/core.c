@@ -16,6 +16,133 @@
 #define __USE_GNU 1
 #include <dlfcn.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sched.h>
+#include <sys/syscall.h>
+#endif
+
+/* ------------------------------------------------ big.LITTLE affinity + ADPF TID tracking
+ * On heterogeneous Android SoCs (e.g. SD865 / SD 6 Gen 1 / SD 8 Gen 1), EAS drops threads
+ * onto low-clock LITTLE cores (Cortex-A55/A510) during pthread_cond_wait ping-pong on
+ * tm_machine_lock, adding 5-20 ms of lock-wait jitter per frame. Detect Big+Prime clusters
+ * via cpu_capacity (fallback cpuinfo_max_freq) and bind every active guest thread there. */
+#ifdef __linux__
+static pthread_once_t g_big_once = PTHREAD_ONCE_INIT;
+static cpu_set_t g_big_mask;
+static int g_big_valid;
+static pthread_mutex_t g_tids_mu = PTHREAD_MUTEX_INITIALIZER;
+static int32_t g_guest_tids[32];
+static int g_guest_tid_count;
+static uint32_t g_guest_tid_gen;
+
+static void big_cores_detect(void) {
+    const char *e = getenv("TM_BIG_CORES");
+    if (e && *e == '0') return;
+    long cap[64];
+    int n = 0;
+    long min_c = 0, max_c = 0;
+    for (; n < 64; n++) {
+        char path[112];
+        long v = 0;
+        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpu_capacity", n);
+        FILE *fp = fopen(path, "r");
+        if (fp) {
+            if (fscanf(fp, "%ld", &v) != 1) v = 0;
+            fclose(fp);
+        } else {
+            snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", n);
+            fp = fopen(path, "r");
+            if (!fp) break;
+            if (fscanf(fp, "%ld", &v) != 1) v = 0;
+            fclose(fp);
+        }
+        cap[n] = v;
+        if (v > 0) {
+            if (!min_c || v < min_c) min_c = v;
+            if (v > max_c) max_c = v;
+        }
+    }
+    if (n <= 1 || max_c <= min_c || min_c <= 0) return; /* homogeneous SoC */
+    long thresh = (max_c * 60) / 100;
+    CPU_ZERO(&g_big_mask);
+    int k = 0;
+    uint64_t bits = 0;
+    for (int i = 0; i < n; i++) {
+        if (cap[i] >= thresh) {
+            CPU_SET(i, &g_big_mask);
+            if (i < 64) bits |= 1ull << i;
+            k++;
+        }
+    }
+    /* If only 1 prime core exceeded 60%, include all non-LITTLE cores so main + audio/DXVK don't fight. */
+    if (k < 2) {
+        CPU_ZERO(&g_big_mask);
+        k = 0;
+        bits = 0;
+        for (int i = 0; i < n; i++) {
+            if (cap[i] > min_c) {
+                CPU_SET(i, &g_big_mask);
+                if (i < 64) bits |= 1ull << i;
+                k++;
+            }
+        }
+    }
+    if (k > 0 && k < n) {
+        g_big_valid = 1;
+        TM_INFO("cpu affinity: big+prime cluster %d/%d cores (mask=0x%llx, cap %ld..%ld)",
+                k, n, (unsigned long long)bits, min_c, max_c);
+    }
+}
+
+void tm_pin_big_cores(void) {
+    static __thread char t_pinned;
+    if (t_pinned) return;
+    t_pinned = 1;
+    pthread_once(&g_big_once, big_cores_detect);
+    if (g_big_valid) {
+        (void)sched_setaffinity(0, sizeof g_big_mask, &g_big_mask);
+    }
+    int32_t tid = (int32_t)syscall(SYS_gettid);
+    if (tid > 0) {
+        pthread_mutex_lock(&g_tids_mu);
+        int found = 0;
+        for (int i = 0; i < g_guest_tid_count; i++) {
+            if (g_guest_tids[i] == tid) { found = 1; break; }
+        }
+        if (!found && g_guest_tid_count < 32) {
+            g_guest_tids[g_guest_tid_count++] = tid;
+            g_guest_tid_gen++;
+        }
+        pthread_mutex_unlock(&g_tids_mu);
+    }
+}
+
+int tm_guest_tids_snapshot(int32_t *out, int cap, uint32_t *gen_out) {
+    pid_t pid = getpid();
+    pthread_mutex_lock(&g_tids_mu);
+    int alive = 0;
+    for (int i = 0; i < g_guest_tid_count; i++) {
+        int32_t tid = g_guest_tids[i];
+        if (tid > 0 && syscall(SYS_tgkill, pid, tid, 0) == 0) {
+            g_guest_tids[alive++] = tid;
+        }
+    }
+    if (alive != g_guest_tid_count) {
+        g_guest_tid_count = alive;
+        g_guest_tid_gen++;
+    }
+    int n = alive < cap ? alive : cap;
+    for (int i = 0; i < n; i++) out[i] = g_guest_tids[i];
+    if (gen_out) *gen_out = g_guest_tid_gen;
+    pthread_mutex_unlock(&g_tids_mu);
+    return n;
+}
+#else
+void tm_pin_big_cores(void) {}
+int tm_guest_tids_snapshot(int32_t *out, int cap, uint32_t *gen_out) {
+    (void)out; (void)cap; if (gen_out) *gen_out = 0; return 0;
+}
+#endif
 
 /* ------------------------------------------------ guest machine state */
 #ifdef RECOMP_CPU_STRUCT
@@ -26,6 +153,7 @@
 static __thread recomp_cpu_t t_cpu = RECOMP_CPU_INIT;
 static __thread char t_cpu_bound;
 void tm_cpu_bind(void) {
+    tm_pin_big_cores();
     if (t_cpu_bound) return;
     if (recomp_cpu_get()) TM_WARN("thread control block slot %d already holds %p", RECOMP_CPU_TLS_SLOT, (void *)recomp_cpu_get());
     recomp_cpu_set(&t_cpu);
@@ -33,7 +161,7 @@ void tm_cpu_bind(void) {
 }
 #else
 RECOMP_TLS recomp_cpu_t g_cpu = RECOMP_CPU_INIT;
-void tm_cpu_bind(void) {}
+void tm_cpu_bind(void) { tm_pin_big_cores(); }
 #endif
 #define t_holds (*(intptr_t *)&RECOMP_CPU->c_host[1])
 #else
@@ -50,7 +178,7 @@ RECOMP_TLS uint32_t g_icall_from[ICALL_TRACE_SIZE];
 RECOMP_TLS uint32_t g_icall_trace_idx;
 RECOMP_TLS uint32_t g_icall_count;
 static __thread int t_holds;
-void tm_cpu_bind(void) {}
+void tm_cpu_bind(void) { tm_pin_big_cores(); }
 #endif
 uint16_t g_seg_cs = 0x23, g_seg_ds = 0x2B, g_seg_es = 0x2B, g_seg_fs = 0x53, g_seg_gs = 0x2B, g_seg_ss = 0x2B;
 ptrdiff_t g_mem_base;
@@ -442,7 +570,7 @@ void tm_diag_add(int kind, uint64_t ns) { t_diag_ns[kind & 3] += ns; }
 uint64_t tm_diag_take(int kind) { uint64_t v = t_diag_ns[kind & 3]; t_diag_ns[kind & 3] = 0; return v; }
 
 void tm_machine_lock(void) {
-    if (!tm_cpu_bound()) tm_cpu_bind();           /* first guest activity of this host thread */
+    tm_cpu_bind();                                /* ensure guest state & big-core affinity on first entry */
     if (t_holds) tm_fatal("machine lock re-entered");
     pthread_mutex_lock(&g_mach_mu);
     if (!g_mach_held) g_mach_held = 1;

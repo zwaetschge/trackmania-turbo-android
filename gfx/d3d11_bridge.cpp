@@ -1503,8 +1503,11 @@ typedef void* (*adpf_get_manager_t)();
 typedef void* (*adpf_create_t)(void*, const int32_t*, size_t, int64_t);
 typedef int (*adpf_update_t)(void*, int64_t);
 typedef int (*adpf_report_t)(void*, int64_t);
-adpf_update_t g_adpf_update; adpf_report_t g_adpf_report; void* g_adpf;
+typedef int (*adpf_set_threads_t)(void*, const int32_t*, size_t);
+adpf_update_t g_adpf_update; adpf_report_t g_adpf_report; adpf_set_threads_t g_adpf_set_threads;
+void* g_adpf;
 int64_t g_adpf_target;
+uint32_t g_adpf_tid_gen;
 void cpu_prime_bind() {
     const char* e = getenv("TM_PRIME");
     if (e && *e == '0') return;
@@ -1532,23 +1535,43 @@ void adpf_open(int64_t target_ns) {
     auto create = (adpf_create_t)dlsym(lib, "APerformanceHint_createSession");
     g_adpf_update = (adpf_update_t)dlsym(lib, "APerformanceHint_updateTargetWorkDuration");
     g_adpf_report = (adpf_report_t)dlsym(lib, "APerformanceHint_reportActualWorkDuration");
-    if (!get || !create || !g_adpf_update || !g_adpf_report) { TM_INFO("adpf: not available"); return; }
+    g_adpf_set_threads = (adpf_set_threads_t)dlsym(lib, "APerformanceHint_setThreads");
+    if (!get || !create || !g_adpf_update || !g_adpf_report) { TM_INFO("adpf: native API not available"); return; }
     void* mgr = get();
-    int32_t tid = (int32_t)syscall(SYS_gettid);
-    g_adpf = mgr ? create(mgr, &tid, 1, target_ns) : nullptr;
+    int32_t self_tid = (int32_t)syscall(SYS_gettid);
+    int32_t tids[32];
+    int nt = tm_guest_tids_snapshot(tids, 32, &g_adpf_tid_gen);
+    if (nt <= 0) { tids[0] = self_tid; nt = 1; }
+    g_adpf = mgr ? create(mgr, tids, (size_t)nt, target_ns) : nullptr;
+    if (!g_adpf && mgr && nt > 1) {
+        /* Some vendor PowerHALs cap session thread count or reject foreign/sleeping threads;
+           fall back to the render thread so ADPF still boosts the main frame thread. */
+        tids[0] = self_tid;
+        nt = 1;
+        g_adpf = create(mgr, tids, 1, target_ns);
+    }
     g_adpf_target = target_ns;
-    TM_INFO("adpf: performance hint session %s (target %.2f ms)", g_adpf ? "open" : "refused", target_ns / 1e6);
+    TM_INFO("adpf: performance hint session %s (%d tids, target %.2f ms)",
+            g_adpf ? "open" : "refused", nt, target_ns / 1e6);
 }
 }  // namespace
 static void cpu_frame(uint64_t work_ns, int fps) {
     static int init;
     int64_t target = fps > 0 ? 1000000000ll / fps : 16666667ll;
-    // The prime cores only for more than 60 fps: a 60 fps frame (~5 ms of work) fits the mid
-    // cores, which run cooler (the panel drops to 60 Hz anyway once the device is warm).
+    tm_pin_big_cores();
     static int bound;
-    if (!bound && fps > 60) { bound = 1; cpu_prime_bind(); }
+    if (!bound) { bound = 1; cpu_prime_bind(); }
     if (!init) { init = 1; adpf_open(target); }
     if (!g_adpf) return;
+    if (g_adpf_set_threads) {
+        int32_t tids[32];
+        uint32_t gen = 0;
+        int nt = tm_guest_tids_snapshot(tids, 32, &gen);
+        if (gen != g_adpf_tid_gen && nt > 0) {
+            g_adpf_tid_gen = gen;
+            g_adpf_set_threads(g_adpf, tids, (size_t)nt);
+        }
+    }
     if (target != g_adpf_target) { g_adpf_update(g_adpf, target); g_adpf_target = target; }
     if (work_ns > 0) g_adpf_report(g_adpf, (int64_t)work_ns);
 }

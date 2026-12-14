@@ -1,8 +1,8 @@
 //! PE32 section-bound parser & 32-bit `iced-x86` CFG function decoder.
 //! Operates directly on the user's mapped PE32 image in RAM (zero game bytes in repo).
 
-use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, OpKind};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 #[derive(Clone, Debug)]
 pub struct MappedPe32 {
@@ -11,6 +11,7 @@ pub struct MappedPe32 {
     pub size: usize,
     pub code_lo: u32,
     pub code_hi: u32,
+    pub ro_ranges: Vec<(u32, u32)>,
 }
 unsafe impl Send for MappedPe32 {}
 unsafe impl Sync for MappedPe32 {}
@@ -20,6 +21,7 @@ impl MappedPe32 {
     pub unsafe fn from_memory(base: u32, bytes: *const u8, size: usize) -> Self {
         let mut code_lo = base.saturating_add(0x1000);
         let mut code_hi = base.saturating_add(size as u32);
+        let mut ro_ranges: Vec<(u32, u32)> = Vec::new();
 
         let slice = core::slice::from_raw_parts(bytes, size);
         if size >= 0x40 && &slice[0..2] == b"MZ" {
@@ -47,10 +49,16 @@ impl MappedPe32 {
                         let rsize = u32::from_le_bytes(slice[o + 16..o + 20].try_into().unwrap());
                         let chars = u32::from_le_bytes(slice[o + 36..o + 40].try_into().unwrap());
                         let is_bind = &slice[o..o + 5] == b".bind";
+                        let span = vsize.max(rsize);
+                        let sec_lo = base.saturating_add(rva);
+                        let sec_hi = sec_lo.saturating_add(span).min(base.saturating_add(size as u32));
+                        // Non-writable section (IMAGE_SCN_MEM_WRITE == 0): safe for static jump tables.
+                        if (chars & 0x8000_0000) == 0 && !is_bind && sec_lo < sec_hi {
+                            ro_ranges.push((sec_lo, sec_hi));
+                        }
                         if (chars & 0x2000_0000) != 0 && !is_bind {
-                            let span = vsize.max(rsize);
-                            min_x = min_x.min(base.saturating_add(rva));
-                            max_x = max_x.max(base.saturating_add(rva).saturating_add(span));
+                            min_x = min_x.min(sec_lo);
+                            max_x = max_x.max(sec_hi);
                         }
                     }
                     if min_x < max_x {
@@ -67,6 +75,7 @@ impl MappedPe32 {
             size,
             code_lo,
             code_hi,
+            ro_ranges,
         }
     }
 
@@ -78,7 +87,19 @@ impl MappedPe32 {
             size,
             code_lo: base,
             code_hi: base.saturating_add(size as u32),
+            ro_ranges: Vec::new(),
         }
+    }
+
+    #[inline]
+    pub fn is_readonly(&self, va: u32, len: u32) -> bool {
+        let Some(end) = va.checked_add(len) else {
+            return false;
+        };
+        if self.ro_ranges.is_empty() {
+            return va >= self.code_lo && end <= self.code_hi;
+        }
+        self.ro_ranges.iter().any(|&(lo, hi)| va >= lo && end <= hi)
     }
 
     #[inline]
@@ -100,6 +121,13 @@ impl MappedPe32 {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct JumpTable32 {
+    pub index_reg: Register,
+    pub table_va: u32,
+    pub targets: Vec<u32>,
+}
+
 #[derive(Debug)]
 pub struct DecodedFunction {
     pub entry: u32,
@@ -107,6 +135,75 @@ pub struct DecodedFunction {
     pub bound_hi: u32,
     pub instructions: BTreeMap<u32, Instruction>,
     pub block_starts: BTreeSet<u32>,
+    /// Resolved 32-bit switch jump tables (`jmp dword ptr [table_va + idx_reg*4]`) keyed by `jmp` PC.
+    pub jump_tables: HashMap<u32, JumpTable32>,
+}
+
+/// Try to resolve a 32-bit MSVC/GCC switch jump table `jmp dword ptr [table_va + idx*4]`
+/// inside `[bound_lo, bound_hi)`. Returns `None` if fewer than 2 valid in-function targets
+/// are found; lowering always emits a runtime bounds check with fallback to `emit_tail`.
+fn try_resolve_jump_table32<F>(
+    pe: &MappedPe32,
+    ins: &Instruction,
+    idx_bound_hint: Option<usize>,
+    bound_lo: u32,
+    bound_hi: u32,
+    is_external_target: &F,
+) -> Option<JumpTable32>
+where
+    F: Fn(u32) -> bool,
+{
+    if ins.mnemonic() != Mnemonic::Jmp || ins.op_count() != 1 || ins.op0_kind() != OpKind::Memory {
+        return None;
+    }
+    if ins.memory_base() != Register::None
+        || ins.memory_index() == Register::None
+        || ins.memory_index_scale() != 4
+    {
+        return None;
+    }
+    let idx_reg = ins.memory_index();
+    let table_va = ins.memory_displacement32();
+    // Table must live inside a read-only PE section (.text or .rdata); never freeze writable .data!
+    if !pe.is_readonly(table_va, 8) {
+        return None;
+    }
+    let max_entries = idx_bound_hint.unwrap_or(64).clamp(2, 256);
+    let mut targets = Vec::with_capacity(max_entries.min(32));
+    for i in 0..max_entries {
+        let entry_va = table_va.wrapping_add((i as u32) * 4);
+        let Some(b) = pe.slice_from(entry_va, 4) else {
+            break;
+        };
+        if b.len() < 4 {
+            break;
+        }
+        let target = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        if target < bound_lo || target >= bound_hi || is_external_target(target) {
+            break;
+        }
+        // Reject padding (`int3` 0xCC) or undecodable bytes so we stop cleanly at end of table.
+        let Some(tb) = pe.slice_from(target, 15) else {
+            break;
+        };
+        if tb.is_empty() || tb[0] == 0xCC {
+            break;
+        }
+        let mut tdec = Decoder::with_ip(32, tb, target as u64, DecoderOptions::NONE);
+        let tins = tdec.decode();
+        if tins.is_invalid() || tins.len() == 0 {
+            break;
+        }
+        targets.push(target);
+    }
+    if targets.len() < 2 {
+        return None;
+    }
+    Some(JumpTable32 {
+        index_reg: idx_reg,
+        table_va,
+        targets,
+    })
 }
 
 /// Decode a bounded 32-bit x86 CFG starting at `entry` using `iced-x86`.
@@ -137,6 +234,9 @@ where
     const MAX_INSNS: usize = 16384;
     let mut instructions: BTreeMap<u32, Instruction> = BTreeMap::new();
     let mut block_starts: BTreeSet<u32> = BTreeSet::new();
+    let mut jump_tables: HashMap<u32, JumpTable32> = HashMap::new();
+    // Track recent `cmp reg, imm` bounds per register (used as an upper-bound hint for switch tables).
+    let mut cmp_bounds: HashMap<Register, usize> = HashMap::new();
     let mut queue: VecDeque<u32> = VecDeque::new();
 
     block_starts.insert(entry);
@@ -160,6 +260,20 @@ where
             }
             let next_pc = ins.next_ip() as u32;
             instructions.insert(pc, ins);
+
+            if ins.mnemonic() == Mnemonic::Cmp
+                && ins.op_count() == 2
+                && ins.op0_kind() == OpKind::Register
+                && matches!(
+                    ins.op1_kind(),
+                    OpKind::Immediate8 | OpKind::Immediate8to32 | OpKind::Immediate32
+                )
+            {
+                let imm = ins.immediate(1) as u32 as usize;
+                if (1..256).contains(&imm) {
+                    cmp_bounds.insert(ins.op0_register(), imm + 1);
+                }
+            }
 
             match ins.flow_control() {
                 FlowControl::Next => {
@@ -222,10 +336,31 @@ where
                         break;
                     }
                 }
-                FlowControl::Return
-                | FlowControl::IndirectBranch
-                | FlowControl::Interrupt
-                | FlowControl::Exception => {
+                FlowControl::IndirectBranch => {
+                    let hint = if ins.memory_index() != Register::None {
+                        cmp_bounds.get(&ins.memory_index()).copied()
+                    } else {
+                        None
+                    };
+                    if let Some(jt) = try_resolve_jump_table32(
+                        pe,
+                        &ins,
+                        hint,
+                        bound_lo,
+                        bound_hi,
+                        &is_external_target,
+                    ) {
+                        for &t in &jt.targets {
+                            block_starts.insert(t);
+                            if !instructions.contains_key(&t) {
+                                queue.push_back(t);
+                            }
+                        }
+                        jump_tables.insert(pc, jt);
+                    }
+                    break;
+                }
+                FlowControl::Return | FlowControl::Interrupt | FlowControl::Exception => {
                     break;
                 }
                 FlowControl::XbeginXabortXend => {
@@ -245,5 +380,6 @@ where
         bound_hi,
         instructions,
         block_starts,
+        jump_tables,
     })
 }

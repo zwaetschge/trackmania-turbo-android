@@ -77,7 +77,7 @@ final class Launcher {
 
         LinearLayout row = new LinearLayout(a);
         row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setPadding(dp(56), dp(36), dp(56), dp(32));
+        row.setPadding(dp(32), dp(28), dp(32), dp(24));
 
         // left: title + transparent Plum Productions logo
         LinearLayout left = new LinearLayout(a);
@@ -105,12 +105,13 @@ final class Launcher {
                 a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/zwaetschge")));
             } catch (Exception ignored) { }
         });
-        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(dp(200), -2);
-        logoLp.topMargin = dp(16);
+        plumLogo.setMaxHeight(dp(200));
+        LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, -2);
+        logoLp.topMargin = dp(14);
 
         left.addView(t1); left.addView(t2); left.addView(subtitle); left.addView(version);
         left.addView(plumLogo, logoLp);
-        left.setPadding(0, 0, dp(28), 0);
+        left.setPadding(0, 0, dp(22), 0);
         // the title stays on one line: on narrow screens both words shrink together
         t1.setMaxLines(1); t2.setMaxLines(1);
         t1.addOnLayoutChangeListener((view, l, t, r, b, ol, ot, or, ob) -> {
@@ -128,7 +129,7 @@ final class Launcher {
                 t2.setPadding(0, gap, 0, 0);
             });
         });
-        row.addView(left, new LinearLayout.LayoutParams(0, -1, 1f));
+        row.addView(left, new LinearLayout.LayoutParams(0, -1, 1.05f));
 
         // right: status card + menu
         LinearLayout right = new LinearLayout(a);
@@ -157,7 +158,7 @@ final class Launcher {
         sv.setFillViewport(false);
         sv.addView(panel, new FrameLayout.LayoutParams(-1, -2));
         right.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
-        row.addView(right, new LinearLayout.LayoutParams(dp(460), -1));
+        row.addView(right, new LinearLayout.LayoutParams(0, -1, 1.75f));
 
         fl.addView(row, new FrameLayout.LayoutParams(-1, -1));
         root = fl;
